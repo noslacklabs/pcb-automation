@@ -1,0 +1,5 @@
+{
+  "global": {
+    "layers": ["F.Cu", "In2.Sig", "B.Cu"]
+  }
+}

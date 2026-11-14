@@ -1,0 +1,19 @@
+# machine-local settings (see local.example.toml)
+local.toml
+
+# scratch copies, downloads, isolated environments, experiment results
+.scratch/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Copper's per-project state, checkpoints, previews and reports
+.copper/
+copper-out/
+
+# KiCad noise
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.lck
