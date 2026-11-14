@@ -1,12 +1,29 @@
-"""Schematic stage: intent -> Copper ops -> .kicad_sch, then KiCad's ERC and the parity check."""
+"""Schematic stage: intent -> Copper ops -> .kicad_sch, then KiCad's ERC and the parity check.
 
+For a design with sheets the hierarchy is written here (the root's sheet symbols and one blank file
+per sheet, after ic-tester's schgen.py), because Copper cannot create sub-sheets; Copper then fills
+each sheet with one batch of ops. `sch_tidy` redraws the sheets afterwards, with KiCad's netlist
+before and after as the witness that the circuit did not change.
+"""
+
+import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 
-from . import copper, kicad, parity
+from . import copper, kicad, parity, parts
 
 MARKER = '.pcba-generated'
+_NS = uuid.UUID('5d0c5a0e-6f0b-4c53-9d53-6a1f0c2b7e11')
+_UUID = re.compile(r'^\t\(uuid "([^"]+)"\)', re.M)
+_TITLE = re.compile(r'^\t\t\(title "(?:[^"\\]|\\.)*"\)', re.M)
+_INSTANCES = re.compile(r'^\t\(sheet_instances\n.*?^\t\)\n', re.M | re.S)
+_SHEET_W, _SHEET_H, _SHEET_GAP, _PER_ROW = 60.96, 20.32, 12.7, 4
+
+
+class SchematicError(RuntimeError):
+    pass
 
 
 def _clear(out):
@@ -21,22 +38,131 @@ def _clear(out):
         out.rmdir()
 
 
-def build(design, parent):
+def _quote(text):
+    return '"' + str(text).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def _num(v):
+    return f'{v:.4f}'.rstrip('0').rstrip('.')
+
+
+def _sheet_symbol(design, sheet, index, root_uuid):
+    """The root's symbol for one sheet, in KiCad's own formatting (Copper scans the root by line)."""
+    x = 25.4 + (index % _PER_ROW) * (_SHEET_W + _SHEET_GAP)
+    y = 38.1 + (index // _PER_ROW) * (_SHEET_H + _SHEET_GAP + 5.08)
+    text = '\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t\t(justify left {})\n\t\t\t)\n'
+    return (
+        '\t(sheet\n'
+        f'\t\t(at {_num(x)} {_num(y)})\n'
+        f'\t\t(size {_num(_SHEET_W)} {_num(_SHEET_H)})\n'
+        '\t\t(exclude_from_sim no)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(dnp no)\n'
+        '\t\t(stroke\n\t\t\t(width 0.1524)\n\t\t\t(type solid)\n\t\t)\n'
+        '\t\t(fill\n\t\t\t(color 0 0 0 0.0000)\n\t\t)\n'
+        f'\t\t(uuid "{uuid.uuid5(_NS, f"{design.name}/sheet/{sheet.file}")}")\n'
+        f'\t\t(property "Sheetname" {_quote(sheet.name)}\n\t\t\t(at {_num(x)} {_num(y - 0.7)} 0)\n'
+        + text.format('bottom') + '\t\t)\n'
+        f'\t\t(property "Sheetfile" {_quote(sheet.file)}\n\t\t\t(at {_num(x)} {_num(y + _SHEET_H + 0.6)} 0)\n'
+        + text.format('top') + '\t\t)\n'
+        f'\t\t(instances\n\t\t\t(project {_quote(design.name)}\n\t\t\t\t(path "/{root_uuid}"\n'
+        f'\t\t\t\t\t(page "{index + 2}")\n\t\t\t\t)\n\t\t\t)\n\t\t)\n'
+        '\t)\n')
+
+
+def write_hierarchy(design, sch):
+    """Turn the blank root sheet `sch` into the design's hierarchy: sheet symbols, and one blank file per sheet.
+
+    A sheet file is the blank root with its own identifier and title and without the page list, so
+    the file format is the one this KiCad and this Copper write.
+    """
+    blank = sch.read_text(encoding='utf-8')
+    found, pages = _UUID.search(blank), _INSTANCES.search(blank)
+    if not found or not pages or not _TITLE.search(blank):
+        raise SchematicError(f'{sch.name} is not the blank root sheet this module knows how to extend')
+    for sheet in design.sheets:
+        text = _UUID.sub(f'\t(uuid "{uuid.uuid5(_NS, f"{design.name}/file/{sheet.file}")}")', blank, count=1)
+        text = _TITLE.sub(lambda m: f'\t\t(title {_quote(sheet.title)})', text, count=1)
+        (sch.parent / sheet.file).write_text(_INSTANCES.sub('', text, count=1), encoding='utf-8', newline='\n')
+    symbols = ''.join(_sheet_symbol(design, s, i, found.group(1)) for i, s in enumerate(design.sheets))
+    root = _TITLE.sub(lambda m: f'\t\t(title {_quote(design.title or design.name)})', blank, count=1)
+    start = _INSTANCES.search(root).start()
+    sch.write_text(root[:start] + symbols + root[start:], encoding='utf-8', newline='\n')
+
+
+def _picture(sch):
+    """What KiCad reads from the project: every net with its pins (open pins included) and every component."""
+    root = kicad.netlist_xml(sch)
+    return kicad.parse_nets(root, unconnected=True), kicad.parse_components(root)
+
+
+def tidy(design, sch):
+    """Redraw every sheet with Copper's `sch_tidy`, and prove with KiCad that the circuit is unchanged.
+
+    The witness is KiCad's netlist of the whole project before and after each sheet. If it differs
+    in any net, pin, component or field, the sheet files are put back and the sheet counts as failed.
+    A sheet Copper leaves alone or refuses is reported and is not a failure: nothing was written.
+    """
+    files = [sch.name] if not design.sheets else [s.file for s in design.sheets]
+    by_file = {s.file: s for s in design.sheets}
+    report = []
+    for file in files:
+        saved = {p: p.read_bytes() for p in sch.parent.glob('*.kicad_sch')}
+        before = _picture(sch)
+        entry = {'sheet': file}
+        t0 = time.time()
+        try:
+            result = copper.tidy(sch.parent, None if file == sch.name else file,
+                                 design.block_hints(by_file.get(file)))
+            entry.update({k: result[k] for k in ('style_used', 'paper', 'reason', 'readability', 'fallback', 'hard')
+                          if result.get(k)})
+        except copper.CopperError as error:
+            entry.update({'style_used': 'refused', 'reason': f'{error.code}: {error}'})
+        entry['seconds'] = round(time.time() - t0, 1)
+        entry['written'] = any(p.read_bytes() != data for p, data in saved.items())
+        entry['netlist_identical'] = _picture(sch) == before
+        if not entry['netlist_identical']:
+            for p, data in saved.items():
+                p.write_bytes(data)
+            entry['restored'] = True
+        report.append(entry)
+    return report
+
+
+def generate(design, parent, batches=None):
+    """Write the design's KiCad project into `parent/<design name>`; no check is run. Returns the root sheet.
+
+    `batches` replaces the design's own ops ([(sheet file, ops)]); the tests use it to write a
+    schematic that differs from the declaration.
+    """
+    batches = design.sheet_ops() if batches is None else batches
+    _clear(Path(parent) / design.name)
+    sch = copper.create_project(parent, design.name)
+    (sch.parent / MARKER).write_text('generated by pcb-automation; safe to delete\n', encoding='utf-8')
+    if design.sheets:
+        write_hierarchy(design, sch)
+    for file, ops in batches:
+        copper.apply(sch.parent, ops, sheet=file)
+    design.write_expected(sch.parent / 'expected_nets.json')
+    return sch
+
+
+def build(design, parent, redraw=True):
     """Generate the design's KiCad project in `parent/<design name>` and judge it.
 
-    Returns the report; 'ok' is the gate (no ERC error and no netlist difference).
+    Returns the report; 'ok' is the gate: no ERC error, no netlist difference, no part problem, and
+    no sheet whose redraw changed the netlist. `redraw=False` skips `sch_tidy`.
     """
-    ops = design.ops()
-    _clear(Path(parent) / design.name)
+    batches = design.sheet_ops()
     t0 = time.time()
-    sch = copper.create_project(parent, design.name)
+    sch = generate(design, parent, batches)
     out = sch.parent
-    (out / MARKER).write_text('generated by pcb-automation; safe to delete\n', encoding='utf-8')
-    copper.apply(out, ops)
-    seconds = round(time.time() - t0, 1)
-    design.write_expected(out / 'expected_nets.json')
-    erc = kicad.erc(sch)
-    par = parity.check(sch, design.expected_nets())
-    return {'project': str(out), 'schematic': sch.name, 'parts': len(design.parts), 'nets': len(design.nets()),
-            'ops': len(ops), 'seconds': seconds, 'erc': erc, 'parity': par,
-            'ok': erc['errors'] == 0 and par['differences'] == 0}
+    report = {'project': str(out), 'schematic': sch.name, 'sheets': [s.file for s in design.sheets],
+              'parts': len(design.parts), 'nets': len(design.nets()), 'ops': sum(len(ops) for _, ops in batches),
+              'seconds': round(time.time() - t0, 1)}
+    if redraw:
+        report['tidy'] = tidy(design, sch)
+    report['erc'] = kicad.erc(sch)
+    report['parity'] = parity.check(sch, design.expected_nets())
+    report['lcsc'] = parts.check(design, copper.lcsc)
+    report['ok'] = (report['erc']['errors'] == 0 and report['parity']['differences'] == 0 and report['lcsc']['ok']
+                    and all(t['netlist_identical'] for t in report.get('tidy', [])))
+    return report

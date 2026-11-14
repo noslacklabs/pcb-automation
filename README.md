@@ -15,17 +15,19 @@ design intent (Python) ──► ops ──► Copper apply_ops ──► .kicad
 
 ## Status
 
-Phase 1 of 4: the repository skeleton. See [docs/status-phase1.md](docs/status-phase1.md), and
+Phase 2 of 4: the schematic side works end to end on the example board. See
+[docs/status-phase2.md](docs/status-phase2.md) (and [phase 1](docs/status-phase1.md)), and
 [docs/evaluation.md](docs/evaluation.md) for the phase 0 evaluation of Copper that the plan rests on.
 
 | Module | What it does | State |
 |---|---|---|
 | `config` | machine paths from environment variables or `local.toml` | working |
 | `kicad` | ERC and netlist from `kicad-cli` | working; DRC comes with the first board (phase 3) |
-| `intent` | parts and pin-to-net connections; emits ops and the expected netlist | single sheet; hierarchy and repeated blocks in phase 2 |
-| `parity` | KiCad's netlist against the expected one | working |
-| `copper` | the one adapter around the pinned Copper release | project creation and `apply_ops` |
-| `schematic` | build a schematic from intent, then ERC and parity | single sheet |
+| `intent` | parts and pin-to-net connections, sheets, repeated blocks; emits ops per sheet and the expected netlist | working |
+| `parity` | KiCad's netlist against the expected one, as a library and as `pcba parity` | working |
+| `parts` | every assembled part has an LCSC number; numbers checked against a JLCPCB table | working, offline table only |
+| `copper` | the one adapter around the pinned Copper release | project creation, `apply_ops`, `sch_tidy`, the parts table |
+| `schematic` | write the sheet hierarchy, fill it through Copper, redraw it, then ERC, parity and parts | working |
 | `mech` | outline, holes and fixed connectors from a CAD constraints file | phase 3 |
 | `recipes` | hand-laid layout blocks, locked before routing | phase 3 |
 | `route` | one interface over Freerouting and Copper's router | phase 3 |
@@ -62,18 +64,43 @@ Three kinds of test:
 - plain tests need only Python. CI runs these (`pytest -m "not kicad and not copper"`).
 - `kicad` tests run `kicad-cli` and read KiCad's stock libraries. Skipped when KiCad is not configured.
 - `copper` tests build the example through Copper and let KiCad judge it. Skipped without KiCad or Copper.
+  They take about two minutes.
 
 ## The example board
 
-[examples/usb_led/board.py](examples/usb_led/board.py): USB-C, a 3.3 V LDO, an STM32F042 and one LED;
-14 parts, 13 nets. Its declared netlist is committed as `examples/usb_led/expected_nets.json`.
+[examples/usb_led/board.py](examples/usb_led/board.py): USB-C, a 3.3 V LDO, an STM32F042 and three LEDs, on
+two sheets; 18 parts, 17 nets. Its declared netlist is committed as `examples/usb_led/expected_nets.json`.
 
 ```
 .venv/Scripts/python examples/usb_led/board.py
 ```
 
-writes the KiCad project to `.scratch/examples/usb_led/`, runs KiCad's ERC and the parity check, prints the
-report and exits non-zero if a gate fails. Generated KiCad files are output and are not committed.
+writes the KiCad project to `.scratch/examples/usb_led/` and prints a report. The steps:
+
+1. the root sheet gets one sheet symbol per declared sheet, and Copper fills each sheet from one batch of ops;
+2. Copper's `sch_tidy` redraws each sheet. KiCad's netlist of the whole project is exported before and after;
+   if anything differs, the sheet is put back and the build fails;
+3. KiCad's ERC, the parity check, and the LCSC check.
+
+The command exits non-zero if a gate fails. Generated KiCad files are output and are not committed.
+
+How a design is declared:
+
+- A net name means one net in the whole design. A net on one sheet is drawn with local labels, a net on
+  several sheets with global labels, a rail (`d.rail('GND', '+3V3')`) with power symbols.
+- A repeated circuit is a function, called once per instance: `sheet.block('LED2', led, drive='LED2')`.
+  Inside, `b.net('A')` is a net of that instance (`LED2_A`) and `b.ref('R')` the next free reference.
+- Every part carries an `LCSC` field, or is named in `d.not_assembled(...)`.
+
+## The parity check on its own
+
+```
+.venv/Scripts/python -m pcb_automation parity .scratch/examples/usb_led/usb_led.kicad_sch --mutation
+```
+
+compares KiCad's netlist of any schematic with an `expected_nets.json` (by default the one next to it) and
+lists every pin that differs. With `--mutation` it also renames one net label in a temporary copy and
+requires the check to fail on that copy, which shows that the check can fail on this schematic.
 
 ## Rules of the project
 

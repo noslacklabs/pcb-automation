@@ -6,6 +6,9 @@ net that KiCad exports as several separate nets of the same short name is a diff
 """
 
 import json
+import re
+import shutil
+import tempfile
 from pathlib import Path
 
 from . import kicad
@@ -47,3 +50,55 @@ def check(sch, expected):
     if not isinstance(expected, dict):
         expected = load_expected(expected)
     return compare(expected, kicad.netlist(sch))
+
+
+def describe(result):
+    """The comparison as text lines: one summary line, then one line per differing net."""
+    lines = [f"{result['expected_nets']} declared nets, {result['exported_nets']} in KiCad's netlist, "
+             f"{result['differences']} differ"]
+    width = max((len(d['net']) for d in result['diffs']), default=0)
+    for d in result['diffs']:
+        said = []
+        if d['missing']:
+            said.append('KiCad lacks ' + ' '.join(f'{r}.{p}' for r, p in d['missing']))
+        if d['extra']:
+            said.append('KiCad adds ' + ' '.join(f'{r}.{p}' for r, p in d['extra']))
+        if d['split']:
+            said.append('one net declared, KiCad has ' + ' and '.join(d['split']))
+        lines.append(f"  {d['net']:<{width}}  " + '; '.join(said))
+    return lines
+
+
+_LABEL = re.compile(r'\((label|global_label|hierarchical_label) "((?:[^"\\]|\\.)*)"')
+_PROJECT_FILES = ('.kicad_sch', '.kicad_pro', '.kicad_sym')
+
+
+def corrupt(sch, work):
+    """Copy the schematic's project into the folder `work` and rename one net label in the copy.
+
+    Returns (the copy of `sch`, a description of the change). The source is only read.
+    """
+    sch, work = Path(sch), Path(work)
+    for src in sorted(sch.parent.rglob('*')):
+        rel = src.relative_to(sch.parent)
+        hidden = any(part.startswith('.') or part.endswith('-backups') for part in rel.parts)
+        if src.is_file() and not hidden and (src.suffix in _PROJECT_FILES or src.name == 'sym-lib-table'):
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, work / rel)
+    for file in sorted(work.rglob('*.kicad_sch')):
+        text = file.read_text(encoding='utf-8')
+        found = _LABEL.search(text)
+        if found:
+            kind, name = found.groups()
+            file.write_text(text[:found.start()] + f'({kind} "{name}_CORRUPTED"' + text[found.end():],
+                            encoding='utf-8', newline='\n')
+            return work / sch.name, {'file': str(file.relative_to(work)), 'label': name, 'renamed_to': f'{name}_CORRUPTED'}
+    raise ValueError(f'no net label to corrupt in {sch.parent}: the mutation test cannot run on this schematic')
+
+
+def mutation_test(sch, expected):
+    """Show that the check is not vacuous on this schematic: one label renamed in a copy must fail it."""
+    with tempfile.TemporaryDirectory() as work:
+        copy, change = corrupt(sch, work)
+        result = check(copy, expected)
+    return {**change, 'differences': result['differences'], 'diffs': result['diffs'], 'caught': result['differences'] > 0}

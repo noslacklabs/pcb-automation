@@ -80,20 +80,58 @@ def _raise(error):
                       fix=getattr(error, 'fix', None)) from error
 
 
+def _tool(tool, /, **args):
+    """Call one Copper tool in-process, the way its MCP server does. Returns the structured result."""
+    prepare()
+    import copper_kicad.tools  # noqa: F401  (registers the tools)
+    from copper_kicad.mcp import registry
+    out = registry.call_tool(tool, args)
+    data = out.get('structuredContent') or {}
+    if out.get('isError'):
+        text = data.get('message') or '\n'.join(c.get('text', '') for c in out.get('content', []) if c.get('type') == 'text')
+        raise CopperError(f'{tool} failed: {text}', code=data.get('code', 'ERROR'), fix=data.get('fix'))
+    return data
+
+
 def create_project(parent, name):
     """A blank KiCad project in the new folder `parent/name`. Returns the path of its root schematic.
 
     Copper takes `dir` as the project folder only when it already ends in the project's name, and as
     its parent otherwise. Passing parent/name makes the outcome the same in both cases.
     """
+    return Path(_tool('project_create', name=name, dir=str(Path(parent) / name), template='blank')['project']['schematic'])
+
+
+def tidy(project_dir, sheet=None, blocks=None):
+    """Copper's `sch_tidy` on one leaf sheet: redraw it without changing the circuit.
+
+    Returns Copper's report; `style_used` is 'kept' or 'unchanged' when nothing was written. Copper
+    checks the netlist itself before it writes. Do not rely on that: schematic.py compares KiCad's
+    netlist before and after as an independent witness.
+    """
+    args = {'project': str(project_dir), 'preview': False}
+    if sheet:
+        args['sheet'] = sheet
+    if blocks:
+        args['blocks'] = blocks
+    return _tool('sch_tidy', **args)
+
+
+def lcsc(code):
+    """A part of Copper's bundled JLCPCB table (Basic and Preferred parts and some more), or None.
+
+    Offline: the table is a snapshot inside the wheel, and its date is returned with every record.
+    A number that is not in the table is simply unknown here; live look-ups need the network.
+    """
     prepare()
-    import copper_kicad.tools  # noqa: F401  (registers the tools)
-    from copper_kicad.mcp import registry
-    out = registry.call_tool('project_create', {'name': name, 'dir': str(Path(parent) / name), 'template': 'blank'})
-    if out.get('isError'):
-        text = '\n'.join(c.get('text', '') for c in out.get('content', []) if c.get('type') == 'text')
-        raise CopperError(f'project_create failed: {text}')
-    return Path(out['structuredContent']['project']['schematic'])
+    from copper_kicad.parts import basic
+    r = basic.by_lcsc(str(code))
+    if r is None:
+        return None
+    typed = r.get('typed') or {}
+    return {'lcsc': r['lcsc'], 'mpn': r.get('mfr') or '', 'package': r.get('package') or '', 'kind': r.get('kind') or '',
+            'class': r.get('class') or '', 'value': next((typed[k] for k in ('ohm', 'F', 'H') if k in typed), None),
+            'description': r.get('description') or '', 'snapshot': basic.snapshot_date()}
 
 
 def apply(project_dir, ops, sheet=None, dry_run=False):
