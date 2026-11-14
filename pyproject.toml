@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pcb-automation"
+dynamic = ["version"]
+description = "From a written design intent to a verified, orderable PCB, with KiCad 10 as the judge."
+readme = "README.md"
+requires-python = ">=3.11"          # KiCad 10 bundles Python 3.11
+dependencies = []                   # standard library only; KiCad and Copper are external tools
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Copper is not on PyPI. This is the release wheel evaluated in docs/evaluation.md, pinned by hash.
+# Install it into an environment built on KiCad's Python (see README, "Setup").
+copper = [
+    "copper-kicad @ https://github.com/claynicholson/copper-kicad-mcp/releases/download/v1.1.0/copper_kicad-1.1.0-py3-none-any.whl#sha256=669b380e0923d0d5090a2a10b3fd530f93b57cedee29c97c98b230eb1485b79f",
+]
+
+[project.scripts]
+pcba = "pcb_automation.__main__:main"
+
+[tool.hatch.version]
+path = "src/pcb_automation/__init__.py"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pcb_automation"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "kicad: needs KiCad 10 (kicad-cli); skipped when it is not configured",
+    "copper: needs KiCad 10 and the pinned Copper wheel; skipped when either is missing",
+]

@@ -7,6 +7,7 @@ local.toml
 __pycache__/
 *.pyc
 .pytest_cache/
+dist/
 
 # Copper's per-project state, checkpoints, previews and reports
 .copper/

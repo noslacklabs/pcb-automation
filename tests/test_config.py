@@ -1,0 +1,65 @@
+import os
+
+import pytest
+
+from pcb_automation import config
+
+
+@pytest.fixture
+def clean(monkeypatch, tmp_path):
+    """An empty working directory with none of our environment variables set."""
+    for name in (*config.ENV.values(), 'PCBA_LOCAL'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'local.toml').write_text('', encoding='utf-8')
+    monkeypatch.setenv('PCBA_LOCAL', str(tmp_path / 'local.toml'))     # no local.toml of a parent folder is picked up
+    return tmp_path
+
+
+def write_local(folder, text):
+    (folder / 'local.toml').write_text(text, encoding='utf-8')
+
+
+def test_value_comes_from_local_toml(clean):
+    write_local(clean, '[freerouting]\njar = "tools/freerouting.jar"\n')
+    assert config.setting('freerouting', 'jar') == 'tools/freerouting.jar'
+
+
+def test_environment_variable_wins(clean, monkeypatch):
+    write_local(clean, '[freerouting]\njar = "from-file.jar"\n')
+    monkeypatch.setenv('FREEROUTING_JAR', 'from-env.jar')
+    assert config.setting('freerouting', 'jar') == 'from-env.jar'
+
+
+def test_home_is_expanded(clean):
+    write_local(clean, '[freerouting]\njar = "~/freerouting.jar"\n')
+    assert config.setting('freerouting', 'jar') == os.path.expanduser('~/freerouting.jar')
+
+
+def test_local_toml_is_found_in_a_parent_folder(clean, monkeypatch):
+    write_local(clean, '[scratch]\ndir = "out"\n')
+    deep = clean / 'a' / 'b'
+    deep.mkdir(parents=True)
+    monkeypatch.delenv('PCBA_LOCAL')
+    monkeypatch.chdir(deep)
+    assert config.local_file() == clean / 'local.toml'
+    assert config.scratch_dir() == (clean / 'out').resolve()        # relative to local.toml, not to the cwd
+
+
+def test_a_named_local_file_must_exist(clean, monkeypatch):
+    monkeypatch.setenv('PCBA_LOCAL', str(clean / 'elsewhere.toml'))
+    with pytest.raises(config.ConfigError, match='does not exist'):
+        config.setting('scratch', 'dir')
+
+
+def test_missing_setting_has_a_default_and_require_raises(clean):
+    assert config.setting('ic_tester', 'repo') is None
+    assert config.setting('scratch', 'dir', '.scratch') == '.scratch'
+    with pytest.raises(config.ConfigError, match='IC_TESTER_REPO'):
+        config.require('ic_tester', 'repo')
+
+
+def test_kicad_folder_without_kicad_cli_is_an_error(clean, monkeypatch):
+    monkeypatch.setenv('KICAD_BIN', str(clean))
+    with pytest.raises(config.ConfigError, match='no kicad-cli'):
+        config.kicad_cli()
