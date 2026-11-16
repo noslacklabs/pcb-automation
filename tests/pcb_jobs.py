@@ -1,0 +1,272 @@
+"""Small pcbnew jobs for the tests. They run in KiCad's Python through worker.call('tests/pcb_jobs.py:name', ...)."""
+
+import pcbnew
+
+from pcb_automation import mech, recipes, stats
+from pcb_automation.board import Board, BoardError, Frame, add_track, xy_mm
+
+R0603 = 'Resistor_SMD:R_0603_1608Metric'
+USB_C = 'Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12'
+
+
+def echo(**kwargs):
+    return {'got': kwargs, 'pcbnew': pcbnew.Version()}
+
+
+def fail():
+    print('about to divide')
+    return 1 / 0
+
+
+def sleep(seconds):
+    import time
+    time.sleep(seconds)
+
+
+def die(code):
+    import os
+    os._exit(code)
+
+
+def part(footprint, pins, value='x'):
+    return {'value': value, 'footprint': footprint, 'fields': {}, 'path': '/00000000-0000-0000-0000-000000000001',
+            'sheetname': '', 'sheetfile': '', 'pins': {str(k): v for k, v in pins.items()}}
+
+
+def _board(pcb, parts, frame=None, size=(40.0, 40.0), layers=2, planes=()):
+    board = Board.new(pcb, parts, frame or Frame((100.0, 120.0), y_up=True))
+    board.setup(layers=layers, planes=planes, netclasses={'Default': (0.2, 0.15, 0.6, 0.3)})
+    board.outline([(0, 0), (size[0], 0), (size[0], size[1]), (0, size[1])])
+    return board
+
+
+def frame_and_put(pcb):
+    """A part placed in a Y-up frame: where it lands on the page, and what the board reports back."""
+    board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'})})
+    board.put('R1', 10.0, 20.0, rot=90, at='pad:1')
+    board.save()
+    again = pcbnew.LoadBoard(str(pcb))
+    fp = again.FindFootprintByReference('R1')
+    pad1 = next(p for p in fp.Pads() if p.GetNumber() == '1')
+    return {'pad1_frame': board.pad_xy('R1', 1), 'pad2_frame': board.pad_xy('R1', 2), 'pad1_page': xy_mm(pad1.GetPosition()),
+            'rect': board.rect('R1'), 'aux_origin': xy_mm(again.GetDesignSettings().GetAuxOrigin()),
+            'nets': sorted(str(n) for n in again.GetNetsByName().keys() if str(n))}
+
+
+def fixed_then_moved(pcb):
+    """A part the mechanics fixed may be named again at the same place, and nowhere else."""
+    board = _board(pcb, {'J1': part(R0603, {1: 'A', 2: 'B'})})
+    board.fix('J1', 10.0, 10.0)
+    board.put('J1', 10.0, 10.0, at='origin')                 # the same place: accepted
+    try:
+        board.put('J1', 12.0, 10.0, at='origin')
+    except BoardError as error:
+        return {'refused': str(error), 'locked': bool(board.fp['J1'].IsLocked())}
+    return {'refused': None}
+
+
+def packer(pcb, count=8):
+    """The packer puts parts near a point, inside the outline, off each other and off a blocked rectangle."""
+    parts = {f'R{i}': part(R0603, {1: 'A', 2: f'N{i}'}) for i in range(1, count + 1)}
+    board = _board(pcb, parts, size=(12.0, 12.0))
+    board.blocked.append((4.0, 4.0, 8.0, 8.0))
+    for ref in parts:
+        board.place_near(ref, 6.0, 6.0)
+    return {'rects': [board.occ[r] for r in parts if r in board.occ], 'problems': board.problems}
+
+
+def mech_apply(pcb, constraints):
+    """Apply a constraints dict to a board with a USB-C receptacle J1 and a resistor R1."""
+    c = mech.validate(constraints)
+    board = Board.new(pcb, {'J1': part(USB_C, {'A6': 'DP', 'B6': 'DP', 'A7': 'DM', 'B7': 'DM'}),
+                            'R1': part(R0603, {1: 'DP', 2: 'DM'})}, mech.frame(c))
+    board.setup(layers=2)
+    report = mech.apply(board, c)
+    board.save()
+    again = pcbnew.LoadBoard(str(pcb))
+    edge = again.GetBoardEdgesBoundingBox()
+    return {**report, 'a6': board.pad_xy('J1', 'A6'), 'locked': sorted(f.GetReference() for f in again.GetFootprints() if f.IsLocked()),
+            'board_only': sorted(f.GetReference() for f in again.GetFootprints() if f.IsBoardOnly()),
+            'rule_areas': [str(z.GetZoneName()) for z in again.Zones() if z.GetIsRuleArea()],
+            'blocked': board.blocked, 'edge_mm': [round(pcbnew.ToMM(edge.GetWidth()), 2), round(pcbnew.ToMM(edge.GetHeight()), 2)],
+            'aux_origin': xy_mm(again.GetDesignSettings().GetAuxOrigin())}
+
+
+def lay_tracks(pcb):
+    """A hand-laid track is added only where it clears other nets; what is added is locked."""
+    board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'C', 2: 'D'})})
+    board.put('R1', 10.0, 10.0)
+    board.put('R2', 10.0, 12.0)
+    a, c = board.pad_xy('R1', 1), board.pad_xy('R2', 1)
+    out = {'through_other_pad': None}
+    try:                                                     # from R1.1 straight across R1.2 (net B): must be refused
+        recipes.lay(board, 'A', [a, (a[0] + 5.0, a[1])])
+    except recipes.RecipeError as error:
+        out['through_other_pad'] = str(error)
+    out['tracks_after_refusal'] = len(board.b.GetTracks())
+    out['clear'] = recipes.lay(board, 'A', [a, (a[0] - 3.0, a[1]), (a[0] - 3.0, a[1] - 4.0)])
+    out['via'] = recipes.via(board, 'C', (c[0] - 2.0, c[1] + 3.0))
+    out['locked'] = [bool(t.IsLocked()) for t in board.b.GetTracks()]
+    return out
+
+
+def crossover(pcb, block=False):
+    """The USB-C crossover on a lone receptacle; with `block`, another net's track lies where the D+ bar goes."""
+    board = _board(pcb, {'J1': part(USB_C, {'A6': 'DP', 'B6': 'DP', 'A7': 'DM', 'B7': 'DM', 'A5': 'CC1', 'B5': 'CC2',
+                                            'A4': 'VBUS', 'B4': 'VBUS', 'A9': 'VBUS', 'B9': 'VBUS', 'A1': 'GND', 'B1': 'GND',
+                                            'A12': 'GND', 'B12': 'GND', 'SH': 'GND'})})
+    board.put('J1', 20.0, 5.0, at='origin')
+    if block:
+        x, y = board.frame.page(*board.pad_xy('J1', 'A7'))
+        add_track(board.b, board.net('CC1'), (x - 3.0, y - 1.0), (x + 3.0, y - 1.0), pcbnew.F_Cu, 0.2)
+    try:
+        result = recipes.usb_c_crossover(board, 'J1')
+    except recipes.RecipeError as error:
+        return {'refused': str(error), 'locked': sum(bool(t.IsLocked()) for t in board.b.GetTracks())}
+    board.save()
+    pads = {n: board.pad_xy('J1', n) for n in ('A6', 'B6', 'A7', 'B7')}
+    return {**{k: v for k, v in result.items()}, 'pads': pads, 'snapshot': stats.snapshot(pcb)}
+
+
+def _shunt(board, ref, nets):
+    """A four-terminal shunt made on the spot: force pads 1 and 4, sense pads 2 and 3 at their inner ends."""
+    fp = pcbnew.FOOTPRINT(board.b)
+    fp.SetReference(ref)
+    for number, x, w in (('1', -2.6, 1.6), ('2', -1.5, 0.4), ('3', 1.5, 0.4), ('4', 2.6, 1.6)):
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber(number)
+        pad.SetShape(pcbnew.PAD_SHAPE_RECT)
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        pad.SetLayerSet(pad.SMDMask())
+        pad.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(w), pcbnew.FromMM(3.0 if number in '14' else 0.8)))
+        pad.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), 0))
+        pad.SetNet(board.net(nets[number]))
+        fp.Add(pad)
+    board.b.Add(fp)
+    board.fp[ref] = fp
+    return fp
+
+
+def kelvin(pcb, block=False):
+    """A Kelvin pair from a made-up shunt to an MSOP-10 amplifier placed with pins 10 and 9 under the shunt."""
+    board = _board(pcb, {'U1': part('Package_SO:MSOP-10_3x3mm_P0.5mm', {10: 'SENSE_P', 9: 'SENSE_N', 8: 'VBUS', 7: 'GND'})})
+    _shunt(board, 'R1', {'1': 'IN', '2': 'SENSE_P', '3': 'SENSE_N', '4': 'OUT'})
+    board.fp['R1'].SetPosition(board.frame.P(20.0, 25.0))
+    board.put('U1', 20.75, 19.5, rot=90, at='origin')
+    if block:
+        x, y = board.frame.page(20.0, 23.0)
+        add_track(board.b, board.net('VBUS'), (x - 4.0, y), (x + 4.0, y), pcbnew.F_Cu, 0.2)
+    try:
+        recipes.kelvin_pair(board, 'R1', ('2', '3'), 'U1', ('10', '9'))
+    except recipes.RecipeError as error:
+        return {'refused': str(error), 'tracks': len(board.b.GetTracks()) - (1 if block else 0)}
+    by_net = {}
+    for t in board.b.GetTracks():
+        by_net.setdefault(str(t.GetNetname()), []).append(bool(t.IsLocked()))
+    return {'tracks': by_net, 'hand_laid': board.hand_laid, 'u1_10': board.pad_xy('U1', 10), 'u1_9': board.pad_xy('U1', 9)}
+
+
+def fanout(pcb):
+    """Ground fan-out on a four-layer board with a plane: one locked via beside each SMD ground pad."""
+    parts = {f'C{i}': part('Capacitor_SMD:C_0603_1608Metric', {1: f'V{i}', 2: 'GND'}) for i in range(1, 5)}
+    board = _board(pcb, parts, layers=4, planes=['In1.Cu'])
+    for i, ref in enumerate(parts):
+        board.put(ref, 8.0 + 6.0 * i, 20.0)
+    board.pour('GND', 'In1.Cu')
+    report = recipes.gnd_fanout(board)
+    board.save()
+    snap = stats.snapshot(pcb)
+    return {'report': report, 'locked_vias': snap['stats']['locked_vias'], 'locked_tracks': snap['stats']['locked_track_segments'],
+            'nets_of_vias': snap['stats']['vias_by_net'], 'plane_tracks': snap['plane_tracks']}
+
+
+def plane_track(pcb):
+    """A signal track on a plane layer: KiCad's DRC accepts it, stats.plane_tracks has to count it."""
+    board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'})}, layers=4, planes=['In1.Cu'])
+    board.put('R1', 10.0, 10.0)
+    board.pour('GND', 'In1.Cu')
+    before = stats.plane_tracks(board.b)
+    add_track(board.b, board.net('A'), (105.0, 105.0), (112.0, 105.0), pcbnew.In1_Cu, 0.2)
+    return {'before': before, 'after': stats.plane_tracks(board.b)}
+
+
+def mutate(pcb, kind):
+    """Break a routed board on purpose. Returns what was changed."""
+    b = pcbnew.LoadBoard(str(pcb))
+    tracks = [t for t in b.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
+    if kind == 'drop_footprint':
+        fp = b.FindFootprintByReference('R3')
+        b.Remove(fp)
+        what = 'R3 removed'
+    elif kind == 'drop_track':
+        # every track of the BOOT0 net (R3 to the MCU's pin 1): one track alone may be a dangling stub
+        net = next(p for p in b.GetPads() if p.GetParentFootprint().GetReference() == 'R3' and p.GetNumber() == '1').GetNetCode()
+        gone = [t for t in b.GetTracks() if t.GetNetCode() == net]
+        for t in gone:
+            b.Remove(t)
+        what = f'{len(gone)} tracks of the BOOT0 net removed'
+    elif kind == 'drop_locked':
+        t = next(t for t in tracks if t.IsLocked())
+        what = f'a locked track of {t.GetNetname()} removed'
+        b.Remove(t)
+    elif kind == 'move_locked':
+        t = next(t for t in tracks if t.IsLocked())
+        t.SetWidth(t.GetWidth() - pcbnew.FromMM(0.002))       # narrower: can never break a clearance rule
+        what = f'a locked track of {t.GetNetname()} narrowed by 2 um'
+    elif kind == 'short':
+        pads = {(p.GetParentFootprint().GetReference(), p.GetNumber()): p for p in b.GetPads()}
+        a, c = pads[('R1', '1')], pads[('R1', '2')]
+        add_track(b, a.GetNet(), xy_mm(a.GetPosition()), xy_mm(c.GetPosition()), pcbnew.F_Cu, 0.2)
+        what = f'{a.GetNetname()} joined to {c.GetNetname()} across R1'
+    elif kind == 'swap_pad_net':
+        pads = {(p.GetParentFootprint().GetReference(), p.GetNumber()): p for p in b.GetPads()}
+        pad = pads[('R3', '1')]
+        what = f'R3 pad 1 moved from {pad.GetNetname()} to GND'
+        pad.SetNet(b.FindNet('GND'))
+    elif kind == 'extra_on_hand_laid':
+        t = next(t for t in tracks if t.IsLocked() and t.GetNetname() == 'USB_DP')
+        end = xy_mm(t.GetEnd())
+        add_track(b, t.GetNet(), end, (end[0] + 0.6, end[1] + 0.6), pcbnew.B_Cu, 0.2)
+        what = 'an unlocked track added to USB_DP'
+    else:
+        raise ValueError(kind)
+    b.BuildConnectivity()
+    pcbnew.SaveBoard(str(pcb), b)
+    return what
+
+
+def positions(pcb, origin):
+    """Where the parts and pads of a board file are, in a Y-up frame with the given page origin."""
+    b = pcbnew.LoadBoard(str(pcb))
+    frame = Frame(origin, y_up=True)
+    parts = {f.GetReference(): {'at': frame.xy(f.GetPosition()), 'rot': f.GetOrientationDegrees(), 'locked': bool(f.IsLocked())}
+             for f in b.GetFootprints()}
+    pads = {f'{p.GetParentFootprint().GetReference()}.{p.GetNumber()}': frame.xy(p.GetPosition()) for p in b.GetPads()}
+    return {'parts': parts, 'pads': pads, 'aux_origin': xy_mm(b.GetDesignSettings().GetAuxOrigin())}
+
+
+def board_from_schematic(sch, pcb):
+    """A board with one footprint per part of a schematic, as the layout stage starts it."""
+    from pcb_automation import kicad
+    board = Board.new(pcb, kicad.board_parts(sch))
+    board.save()
+    return {'problems': board.problems,
+            'footprints': {r: str(f.GetFPID().GetUniStringLibId()) for r, f in board.fp.items()},
+            'pads': {r: sorted(p.GetNumber() for p in f.Pads()) for r, f in board.fp.items()}}
+
+
+def plane_with_hole(pcb, fill_in_memory=False):
+    """A four-layer board with a ground plane and a mounting hole, saved the way Board.save does it,
+    or (fill_in_memory) filled right after it was built, before saving."""
+    board = _board(pcb, {'R1': part(R0603, {1: 'GND', 2: 'B'})}, layers=4, planes=['In1.Cu'])
+    board.put('R1', 10.0, 10.0)
+    board.hole('H1', 30.0, 30.0, footprint='MountingHole:MountingHole_3.2mm_M3')
+    board.pour('GND', 'In1.Cu')
+    if fill_in_memory:
+        board.fill()
+        board.save(fill=False)
+    else:
+        board.save()
+    again = pcbnew.LoadBoard(str(pcb))
+    zone = next(z for z in again.Zones() if not z.GetIsRuleArea())
+    return {'filled': bool(zone.IsFilled()), 'area_mm2': round(zone.GetFilledArea() / 1e12, 1)}

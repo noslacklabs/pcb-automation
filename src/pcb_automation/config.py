@@ -63,6 +63,22 @@ def kicad_cli():
     return Path(found)
 
 
+def kicad_python():
+    """KiCad's bundled Python (it has `pcbnew`): next to kicad-cli, or the running one when it has pcbnew."""
+    import importlib.util
+    import sys
+    if importlib.util.find_spec('pcbnew') is not None:
+        return Path(sys.executable)
+    folder = kicad_cli().parent
+    for name in ('python.exe', 'python3', 'python'):
+        if (folder / name).is_file():
+            return folder / name
+    found = shutil.which('python3')         # Linux packages put pcbnew into the system Python
+    if not found:
+        raise ConfigError(f'no Python with pcbnew: none next to kicad-cli in {folder}')
+    return Path(found)
+
+
 def scratch_dir():
     """Folder for generated projects, logs and results. A relative setting counts from local.toml's folder."""
     local = local_file()

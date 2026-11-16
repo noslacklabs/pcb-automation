@@ -1,8 +1,7 @@
-"""KiCad 10 as the judge: ERC and the netlist, read from kicad-cli directly.
+"""KiCad 10 as the judge: ERC, DRC and the netlist, read from kicad-cli directly.
 
 Each `parse_*` function turns one kicad-cli report into plain data and needs no KiCad, so it is
 tested everywhere. The functions that run kicad-cli are tested where KiCad is installed.
-DRC joins in phase 3, with the first board.
 """
 
 import json
@@ -51,6 +50,53 @@ def erc(sch):
         return parse_erc(json.loads(out.read_text(encoding='utf-8')))
 
 
+def parse_drc(report):
+    """kicad-cli's DRC report (JSON, all severities, with schematic parity) as plain counts.
+
+    'errors' counts rule violations of severity error; 'parity' counts every difference between
+    the board and the schematic, whatever its severity (KiCad rates a missing footprint as a
+    warning); 'unrouted' counts open connections. 'ok' is the gate: all three are zero.
+    """
+    found, parity, open_ = report.get('violations', []), report.get('schematic_parity', []), report.get('unconnected_items', [])
+    by_type = {}
+    for v in found + parity:
+        key = f"{v['severity']}:{v['type']}"
+        by_type[key] = by_type.get(key, 0) + 1
+    errors = sum(v['severity'] == 'error' for v in found)
+    return {'errors': errors, 'warnings': sum(v['severity'] == 'warning' for v in found), 'unrouted': len(open_),
+            'parity': len(parity), 'by_type': dict(sorted(by_type.items())),
+            'ok': errors == 0 and not open_ and not parity}
+
+
+def drc_report(pcb, parity=True, refill=False, save=False):
+    """KiCad's raw DRC report of a board, all severities. `refill` fills the zones first; `save` keeps that fill."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / 'drc.json'
+        flags = ['--schematic-parity'] if parity else []
+        flags += ['--refill-zones'] if refill or save else []
+        flags += ['--save-board'] if save else []
+        run('pcb', 'drc', '--severity-all', *flags, '--format', 'json', '-o', out, pcb, ok=(0, 5))
+        return json.loads(out.read_text(encoding='utf-8'))
+
+
+def drc(pcb, parity=True, refill=False):
+    """KiCad's DRC on a board, all severities, with schematic parity unless `parity=False`."""
+    return parse_drc(drc_report(pcb, parity, refill))
+
+
+def describe_drc(report, limit=30):
+    """The errors, parity differences and open connections of a raw DRC report as text lines."""
+    lines = []
+    for kind, items in (('error', [v for v in report.get('violations', []) if v['severity'] == 'error']),
+                        ('parity', report.get('schematic_parity', [])), ('unrouted', report.get('unconnected_items', []))):
+        for v in items[:limit]:
+            what = ' / '.join(i.get('description', '') for i in v.get('items', [])) or v.get('description', '')
+            lines.append(f"{kind} {v.get('type', '')}: {what}")
+        if len(items) > limit:
+            lines.append(f'{kind}: {len(items) - limit} more')
+    return lines
+
+
 def netlist_xml(sch):
     """KiCad's exported netlist (kicadxml) as an element tree root."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -84,6 +130,38 @@ def parse_components(root):
     return comps
 
 
+def parse_board_parts(root):
+    """What a board needs from the netlist: {ref: {value, footprint, fields, path, sheetname, sheetfile, pins}}.
+
+    `path` is the symbol's place in the hierarchy (sheet identifiers, then its own): a footprint that
+    carries it is linked to its symbol, which is what KiCad's schematic-parity check and "Update PCB
+    from Schematic" go by. `pins` maps a pad number to KiCad's full net name; `exclude_from_bom` and
+    `dnp` are the symbol's attributes, which the footprint has to repeat. Parts without a footprint
+    (power symbols, flags) are left out.
+    """
+    parts = {}
+    for c in root.iter('comp'):
+        ref, footprint = c.get('ref'), c.findtext('footprint') or ''
+        if ref.startswith('#') or not footprint:
+            continue
+        props = {p.get('name'): p.get('value') or '' for p in c.iter('property')}
+        sheet = c.find('sheetpath')
+        parts[ref] = {'value': c.findtext('value') or '', 'footprint': footprint,
+                      'fields': {f.get('name'): f.text or '' for f in c.iter('field')},
+                      'path': (sheet.get('tstamps') if sheet is not None else '/') + (c.findtext('tstamps') or ''),
+                      'sheetname': props.get('Sheetname', ''), 'sheetfile': props.get('Sheetfile', ''), 'pins': {},
+                      'exclude_from_bom': 'exclude_from_bom' in props, 'dnp': 'dnp' in props}
+    for net in root.iter('net'):
+        for node in net.iter('node'):
+            if node.get('ref') in parts:
+                parts[node.get('ref')]['pins'][node.get('pin')] = net.get('name', '')
+    return parts
+
+
+def board_parts(sch):
+    return parse_board_parts(netlist_xml(sch))
+
+
 def netlist(sch, unconnected=False):
     return parse_nets(netlist_xml(sch), unconnected)
 
@@ -97,6 +175,15 @@ def footprint_dir():
     if os.environ.get('KICAD10_FOOTPRINT_DIR'):
         return Path(os.environ['KICAD10_FOOTPRINT_DIR'])
     return config.kicad_cli().parent.parent / 'share' / 'kicad' / 'footprints'
+
+
+def footprint_libraries(project_dir):
+    """{nickname: folder} of the project's own footprint libraries, read from its fp-lib-table."""
+    table = Path(project_dir) / 'fp-lib-table'
+    if not table.is_file():
+        return {}
+    found = re.findall(r'\(lib\s*\(name "([^"]+)"\).*?\(uri "([^"]+)"\)', table.read_text(encoding='utf-8'), re.S)
+    return {name: Path(uri.replace('${KIPRJMOD}', str(Path(project_dir)))) for name, uri in found}
 
 
 def footprint_pads(footprint):

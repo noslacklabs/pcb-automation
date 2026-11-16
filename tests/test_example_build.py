@@ -191,6 +191,29 @@ def test_a_single_sheet_design_with_a_block_builds_on_the_root_sheet(tmp_path):
     assert sorted(kicad.components(Path(report['project']) / 'lamps.kicad_sch')) == ['D1', 'D2', 'J1', 'R1', 'R2']
 
 
+def test_a_projects_own_footprint_library_is_copied_in_and_used_by_the_board(tmp_path):
+    """`files` brings a project library into the generated project; the board loads footprints from it."""
+    from pcb_automation import worker
+    stock = kicad.footprint_dir() / 'Resistor_SMD.pretty' / 'R_0603_1608Metric.kicad_mod'
+    lib = tmp_path / 'src' / 'mine.pretty'
+    lib.mkdir(parents=True)
+    (lib / 'R_Mine.kicad_mod').write_text(stock.read_text(encoding='utf-8').replace('R_0603_1608Metric', 'R_Mine', 1),
+                                         encoding='utf-8')
+    table = tmp_path / 'src' / 'fp-lib-table'
+    table.write_text('(fp_lib_table\n\t(version 7)\n\t(lib (name "mine") (type "KiCad") (uri "${KIPRJMOD}/mine.pretty") '
+                     '(options "") (descr ""))\n)\n', encoding='utf-8')
+    d = Design('own')
+    d.part('J1', 'Connector_Generic:Conn_01x02', 'IN', 'Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical',
+           {1: 'A', 2: 'B'})
+    d.part('R1', 'Device:R', '1k', 'mine:R_Mine', {1: 'A', 2: 'B'}, LCSC='C21190')
+    d.not_assembled('J1')
+    sch = schematic.generate(d, tmp_path / 'out', files=[lib, table])
+    assert (sch.parent / 'mine.pretty' / 'R_Mine.kicad_mod').is_file() and (sch.parent / 'fp-lib-table').is_file()
+    out = worker.call(f'{Path(__file__).resolve().parent / "pcb_jobs.py"}:board_from_schematic', sch=str(sch),
+                      pcb=str(sch.with_suffix('.kicad_pcb')))
+    assert out['problems'] == [] and out['footprints']['R1'] == 'mine:R_Mine' and out['pads']['R1'] == ['1', '2']
+
+
 # ------------------------------------------------------------------------------- the parity command
 
 def test_the_parity_command_passes_on_the_built_example_and_its_mutation_test_bites(built, capsys):

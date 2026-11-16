@@ -80,12 +80,12 @@ def _raise(error):
                       fix=getattr(error, 'fix', None)) from error
 
 
-def _tool(tool, /, **args):
+def _tool(tool, /, _progress=None, **args):
     """Call one Copper tool in-process, the way its MCP server does. Returns the structured result."""
     prepare()
     import copper_kicad.tools  # noqa: F401  (registers the tools)
     from copper_kicad.mcp import registry
-    out = registry.call_tool(tool, args)
+    out = registry.call_tool(tool, args, progress=_progress) if _progress else registry.call_tool(tool, args)
     data = out.get('structuredContent') or {}
     if out.get('isError'):
         text = data.get('message') or '\n'.join(c.get('text', '') for c in out.get('content', []) if c.get('type') == 'text')
@@ -115,6 +115,23 @@ def tidy(project_dir, sheet=None, blocks=None):
     if blocks:
         args['blocks'] = blocks
     return _tool('sch_tidy', **args)
+
+
+def route_guided(project_dir, plan=None, ripup='none', nets=None, keep_planes=True, progress=None):
+    """Copper's built-in router (engine v2) on the project's board. Returns Copper's report.
+
+    Locked copper is left alone (docs/evaluation.md, experiment 3). `keep_planes` switches off the
+    router's "plane rescue" stage, which otherwise lays signal tracks on plane layers for whatever
+    it could not finish (finding F5); the switch is an environment variable of this Copper version.
+    KiCad's DRC is the judge of the result, not this report: route.py runs it.
+    """
+    os.environ['COPPER_V2_PLANES'] = '0' if keep_planes else '1'
+    args = {'project': str(project_dir), 'ripup': ripup, 'render': False}
+    if plan:
+        args['plan'] = plan
+    if nets:
+        args['nets'] = list(nets)
+    return _tool('pcb_route_guided', _progress=progress, **args)
 
 
 def lcsc(code):
