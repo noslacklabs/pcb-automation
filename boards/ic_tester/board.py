@@ -1,7 +1,7 @@
 """The ic-tester Rev A board (28-channel IC tester, 436 parts, 4 layers, 190 x 120 mm), built with pcb-automation.
 
 The design itself is not in this repository. It is read from an ic-tester checkout, whose path
-comes from local.toml ([ic_tester] repo) or IC_TESTER_REPO, and nothing is ever written there:
+comes from local.toml ([boards.ic_tester] repo) or IC_TESTER_REPO, and nothing is ever written there:
 
 - the circuit:    hardware/gen/build_schematic.py  (every part and the net of every pin)
 - the enclosure:  cad/ic_tester_model.py           (its constants give the mechanical constraints)
@@ -40,7 +40,7 @@ CONSIGNED = ['L1', 'U20']             # the inductor and the ESP32 module
 
 
 def repo():
-    return Path(config.require('ic_tester', 'repo'))
+    return Path(config.board('ic_tester', 'repo'))
 
 
 def out_dir():

@@ -6,7 +6,8 @@
 # Folder holding kicad-cli and KiCad's bundled python (KiCad 10).        env: KICAD_BIN
 bin = "C:/Program Files/KiCad/10.0/bin"
 
-[ic_tester]
+# One table per board script that reads files outside this repository: [boards.<name>], env: <NAME>_<KEY>.
+[boards.ic_tester]
 # Checkout of the ic-tester repo. Read only: scripts copy from it.       env: IC_TESTER_REPO
 repo = ""
 

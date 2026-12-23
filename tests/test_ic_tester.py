@@ -1,6 +1,6 @@
 """The ic-tester board script (boards/ic_tester/board.py) against an ic-tester checkout.
 
-Skipped unless [ic_tester] repo is configured. These tests read the checkout and never write to it;
+Skipped unless [boards.ic_tester] repo is configured. These tests read the checkout and never write to it;
 the full build (schematic, layout, routing: about an hour) is not part of the suite, see
 docs/status-phase3.md for its measured result.
 """
@@ -19,14 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _repo():
-    path = config.setting('ic_tester', 'repo')
+    path = config.board('ic_tester', 'repo', required=False)
     return Path(path) if path and (Path(path) / 'hardware' / 'gen' / 'build_schematic.py').is_file() else None
 
 
 @pytest.fixture(scope='module')
 def ict():
     if _repo() is None:
-        pytest.skip('no ic-tester checkout configured ([ic_tester] repo in local.toml)')
+        pytest.skip('no ic-tester checkout configured ([boards.ic_tester] repo in local.toml)')
     spec = importlib.util.spec_from_file_location('ic_tester_board', ROOT / 'boards' / 'ic_tester' / 'board.py')
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

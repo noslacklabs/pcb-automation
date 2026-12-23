@@ -53,10 +53,22 @@ def test_a_named_local_file_must_exist(clean, monkeypatch):
 
 
 def test_missing_setting_has_a_default_and_require_raises(clean):
-    assert config.setting('ic_tester', 'repo') is None
+    assert config.setting('freerouting', 'jar') is None
     assert config.setting('scratch', 'dir', '.scratch') == '.scratch'
-    with pytest.raises(config.ConfigError, match='IC_TESTER_REPO'):
-        config.require('ic_tester', 'repo')
+    with pytest.raises(config.ConfigError, match='FREEROUTING_JAR'):
+        config.require('freerouting', 'jar')
+
+
+def test_a_board_script_has_its_own_table(clean, monkeypatch):
+    assert config.board('my_board', 'repo', required=False) is None
+    with pytest.raises(config.ConfigError, match=r'\[boards.my_board\] repo .* or MY_BOARD_REPO'):
+        config.board('my_board', 'repo')
+    write_local(clean, '[my_board]\nrepo = "old"\n')                       # where it was before phase 5
+    assert config.board('my_board', 'repo') == 'old'
+    write_local(clean, '[my_board]\nrepo = "old"\n[boards.my_board]\nrepo = "~/new"\n')
+    assert config.board('my_board', 'repo') == os.path.expanduser('~/new')
+    monkeypatch.setenv('MY_BOARD_REPO', 'env')
+    assert config.board('my_board', 'repo') == 'env'
 
 
 def test_kicad_folder_without_kicad_cli_is_an_error(clean, monkeypatch):

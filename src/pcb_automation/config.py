@@ -2,6 +2,8 @@
 
 No path of this machine belongs in a committed file. local.toml is git-ignored; local.example.toml
 is the template. The file is looked up in $PCBA_LOCAL, then in the working directory and its parents.
+
+A board script that reads files outside this repository has its own table there, [boards.<name>]: see `board`.
 """
 
 import os
@@ -9,8 +11,7 @@ import shutil
 import tomllib
 from pathlib import Path
 
-ENV = {('kicad', 'bin'): 'KICAD_BIN', ('ic_tester', 'repo'): 'IC_TESTER_REPO',
-       ('freerouting', 'jar'): 'FREEROUTING_JAR', ('freerouting', 'java'): 'FREEROUTING_JAVA',
+ENV = {('kicad', 'bin'): 'KICAD_BIN', ('freerouting', 'jar'): 'FREEROUTING_JAR', ('freerouting', 'java'): 'FREEROUTING_JAVA',
        ('scratch', 'dir'): 'PCBA_SCRATCH', ('cad', 'python'): 'PCBA_CAD_PYTHON'}
 
 
@@ -32,14 +33,25 @@ def local_file():
     return None
 
 
+def _local():
+    local = local_file()
+    return tomllib.loads(local.read_text(encoding='utf-8')) if local else {}
+
+
 def setting(section, key, default=None):
     """One setting as a string with ~ expanded, or `default` when it is not set anywhere."""
-    value = os.environ.get(ENV[(section, key)])
-    if not value:
-        local = local_file()
-        data = tomllib.loads(local.read_text(encoding='utf-8')) if local else {}
-        value = data.get(section, {}).get(key)
+    value = os.environ.get(ENV[(section, key)]) or _local().get(section, {}).get(key)
     return os.path.expanduser(value) if value else default
+
+
+def board(name, key, required=True):
+    """A setting of one board script: $<NAME>_<KEY>, then `key` of [boards.<name>] in local.toml, then of [<name>] (the
+    older place). Without a value: ConfigError, or None when it is not `required`."""
+    env, data = f'{name}_{key}'.upper().replace('-', '_'), _local()
+    value = os.environ.get(env) or data.get('boards', {}).get(name, {}).get(key) or data.get(name, {}).get(key)
+    if not value and required:
+        raise ConfigError(f'set [boards.{name}] {key} in local.toml (see local.example.toml) or {env}')
+    return os.path.expanduser(value) if value else None
 
 
 def require(section, key):
