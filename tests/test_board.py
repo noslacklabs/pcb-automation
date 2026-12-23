@@ -208,3 +208,20 @@ def test_kicad_10_0_3_fills_a_plane_over_holes_when_filled_in_memory(tmp_path):
     job('plane_with_hole', tmp_path, fill_in_memory=True)
     drc = kicad.drc(tmp_path / 'board.kicad_pcb', parity=False)
     assert drc['by_type'].get('error:hole_clearance', 0) + drc['by_type'].get('error:copper_edge_clearance', 0) > 0, drc
+
+
+# ---------------------------------------------------------------------------------- both sides
+def test_the_packer_keeps_a_part_on_its_side_and_treats_each_side_on_its_own(tmp_path):
+    out = job('both_sides', tmp_path)
+    assert out['problems'] == []
+    parts = out['parts']
+    assert {ref for ref, p in parts.items() if p['back']} == {'R2', 'R3', 'R5'}
+    assert parts['R2']['at'] == pytest.approx([10, 10], abs=0.01)              # under R1, on the other side
+    for a, b in (('R2', 'R3'), ('R1', 'R4'), ('J1', 'R5')):                    # one side each, and the pins of J1
+        assert not geometry.rects_overlap(parts[a]['rect'], parts[b]['rect'], 0.39), (a, b)
+
+
+def test_a_part_the_mechanics_fixed_on_the_back_cannot_be_asked_onto_the_front(tmp_path):
+    """Mutation: the same place, the other side."""
+    out = job('fixed_side', tmp_path)
+    assert out['kept'] and 'back' in out['refused'] and 'front' in out['refused']

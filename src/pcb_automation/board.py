@@ -58,6 +58,8 @@ def layer_id(name):
         return name
     return getattr(pcbnew, name.replace('.', '_'))
 
+SIDES = ('front', 'back')
+
 
 class Board:
     SPIRAL = sorted(((i * 0.5, j * 0.5) for i in range(-80, 81) for j in range(-80, 81)),
@@ -68,7 +70,7 @@ class Board:
         self.comps = parts or {}    # ref -> the netlist's record (kicad.parse_board_parts)
         self.fp = {f.GetReference(): f for f in board.GetFootprints()}
         self.nets = {}
-        self.occ = {}               # ref -> courtyard rectangle of a placed part
+        self.occ = {}               # ref -> courtyard rectangle of a placed part, on the sides `sides(ref)` names
         self.blocked = []           # rectangles the packer keeps out of
         self.fixed = {}             # ref -> (x, y, rot) of a part the mechanics fix
         self.poly = []              # the outline polygon
@@ -237,16 +239,32 @@ class Board:
             bb = cy.BBox()
         return self.frame.rect(bb)
 
-    def put(self, ref, x, y, rot=0.0, at='center', side='front'):
+    def side(self, ref):
+        """The side a part is on: 'front' or 'back'. Every part starts on the front."""
+        return 'back' if self.fp[ref].IsFlipped() else 'front'
+
+    def sides(self, ref):
+        """The sides a part takes up: its own, and both for one with through-hole pads."""
+        through = any(p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH) for p in self.fp[ref].Pads())
+        return SIDES if through else (self.side(ref),)
+
+    def _turn(self, ref, side):
+        """Bring a part to `side`; None leaves it where it is."""
+        if side not in (None, *SIDES):
+            raise BoardError(f"{ref}: side must be 'front' or 'back', not {side!r}")
+        if side and side != self.side(ref):
+            self.fp[ref].Flip(self.fp[ref].GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+
+    def put(self, ref, x, y, rot=0.0, at='center', side=None):
         """Place ref so that its courtyard centre ('center'), lower-left corner ('ll'), origin or a pad ('pad:N')
-        sits at (x, y). Records the courtyard as occupied. A part the mechanics fixed cannot be moved."""
+        sits at (x, y). Records the courtyard as occupied. `side` is 'front' or 'back'; without it the part stays
+        on the side it is on (the front, for a new part). A part the mechanics fixed cannot be moved."""
         if ref not in self.fp:
             raise BoardError(f'{ref} is not on the board')
         if ref in self.fixed:
-            return self._check_fixed(ref, x, y, rot, at)
+            return self._check_fixed(ref, x, y, rot, at, side)
         fp = self.fp[ref]
-        if (side == 'back') != bool(fp.IsFlipped()):
-            fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+        self._turn(ref, side)
         fp.SetOrientationDegrees(rot)
         fp.SetPosition(self.frame.P(x, y))
         if at != 'origin':
@@ -259,9 +277,12 @@ class Board:
         self.occ[ref] = self.rect(ref)
         return self.occ[ref]
 
-    def _check_fixed(self, ref, x, y, rot, at):
-        """A layout script may name a fixed part again, but only at the place the mechanics gave it."""
+    def _check_fixed(self, ref, x, y, rot, at, side=None):
+        """A layout script may name a fixed part again, but only at the place and on the side the mechanics gave it."""
         fx, fy, frot = self.fixed[ref]
+        if side and side != self.side(ref):
+            raise BoardError(f'{ref} is fixed by the mechanical constraints on the {self.side(ref)}; '
+                             f'the layout asks for the {side}')
         fp = self.fp[ref]
         if at == 'origin':
             hx, hy = self.frame.xy(fp.GetPosition())
@@ -302,19 +323,28 @@ class Board:
     def inside(self, r, edge=0.6):
         return geometry.rect_in_polygon(r, self.poly, edge)
 
-    def clear(self, r, gap=0.15):
-        return not any(geometry.rects_overlap(r, o, gap) for o in list(self.occ.values()) + self.blocked)
+    def clear(self, r, gap=0.15, sides=SIDES, but=None):
+        """True when a rectangle is `gap` clear of the blocked rectangles and of every part placed on one of `sides`
+        (`but` leaves one part out: the one being placed)."""
+        taken = [o for ref, o in self.occ.items() if ref != but and set(self.sides(ref)) & set(sides)]
+        return not any(geometry.rects_overlap(r, o, gap) for o in taken + self.blocked)
 
-    def place_near(self, ref, tx, ty, rots=(0, 90), gap=0.4):
-        """Put ref on the free spot nearest (tx, ty): inside the outline, `gap` clear of every placed courtyard
-        (room for a via or two tracks between parts) and of the blocked rectangles."""
+    def place_near(self, ref, tx, ty, rots=(0, 90), gap=0.4, side=None):
+        """Put ref on the free spot nearest (tx, ty): inside the outline, `gap` clear of every courtyard placed on
+        its side (room for a via or two tracks between parts) and of the blocked rectangles. `side` as for `put`."""
+        if ref not in self.fp:
+            raise BoardError(f'{ref} is not on the board')
+        if ref in self.fixed:
+            raise BoardError(f'{ref} is fixed by the mechanical constraints and cannot be packed')
+        self._turn(ref, side)
+        sides = self.sides(ref)
         dims = {rot: self.size(ref, rot) for rot in rots}
         for dx, dy in self.SPIRAL:
             for rot in rots:
                 w, h = dims[rot]
                 cx, cy = tx + dx, ty + dy
                 r = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
-                if self.inside(r) and self.clear(r, gap=gap):
+                if self.inside(r) and self.clear(r, gap, sides, but=ref):
                     self.put(ref, cx, cy, rot)
                     return True
         self.problems.append(f'{ref}: no free spot near ({tx:.1f}, {ty:.1f})')

@@ -75,6 +75,43 @@ def packer(pcb, count=8):
     return {'rects': [board.occ[r] for r in parts if r in board.occ], 'problems': board.problems}
 
 
+def both_sides(pcb):
+    """The packer with parts on both sides: a part stays on its side, and only a part on the same side (or a
+    through-hole part, which is on both) is in its way."""
+    parts = {f'R{i}': part(R0603, {1: 'A', 2: f'N{i}'}) for i in range(1, 6)}
+    parts['J1'] = part('Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical', {1: 'A', 2: 'B'})
+    board = _board(pcb, parts)
+    board.put('R1', 10.0, 10.0)
+    board.put('J1', 30.0, 30.0)
+    board.put('R2', 5.0, 5.0, side='back')
+    board.place_near('R2', 10.0, 10.0)                         # on the back already: right under R1 is free
+    board.place_near('R3', 10.0, 10.0, side='back')            # R2 is there now
+    board.place_near('R4', 10.0, 10.0)                         # on the front: R1 is there
+    board.place_near('R5', 30.0, 30.0, side='back')            # the header's pins come through
+    board.save()
+    again = pcbnew.LoadBoard(str(pcb))
+    out = {'problems': board.problems, 'parts': {}}
+    for ref in parts:
+        x0, y0, x1, y1 = board.occ[ref]
+        out['parts'][ref] = {'back': bool(again.FindFootprintByReference(ref).IsFlipped()),
+                             'at': [round((x0 + x1) / 2, 3), round((y0 + y1) / 2, 3)], 'rect': [x0, y0, x1, y1]}
+    return out
+
+
+def fixed_side(pcb):
+    """A part the mechanics fixed on the back: naming it again keeps it there, asking for the front is refused."""
+    board = _board(pcb, {'J1': part(R0603, {1: 'A', 2: 'B'})})
+    board.fix('J1', 10.0, 10.0, side='back')
+    board.put('J1', 10.0, 10.0, at='origin')
+    board.put('J1', 10.0, 10.0, at='origin', side='back')
+    kept = bool(board.fp['J1'].IsFlipped())
+    try:
+        board.put('J1', 10.0, 10.0, at='origin', side='front')
+    except BoardError as error:
+        return {'kept': kept, 'refused': str(error)}
+    return {'kept': kept, 'refused': None}
+
+
 def mech_apply(pcb, constraints):
     """Apply a constraints dict to a board with a USB-C receptacle J1 and a resistor R1."""
     c = mech.validate(constraints)

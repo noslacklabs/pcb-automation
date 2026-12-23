@@ -6,7 +6,7 @@ The board STEP and the placement files come from the fab stage, in the enclosure
 origin is the enclosure corner). The board's CAD model is a function, `model(board, **params)`, that
 runs in a Python with build123d (`[cad] python` in local.toml, or the running one when it has
 build123d). It gets a `BoardModel`: the board body and one body per part, matched to its reference
-by position. It returns one of
+by position, and by side where two parts sit back to back. It returns one of
 
     {'items': [(label, shape), ...], 'allowed': [(a, b), ...], 'stand_ins': ['J1']}
     {'overlaps': [(a, b, mm3), ...], 'items': n, 'stand_ins': [...]}
@@ -21,7 +21,7 @@ The gate ('ok'):
 - no overlap above `min_volume` (0.01 mm3) between two items that are not allowed to touch;
 - the board body sits where the outline says, in the enclosure frame (a STEP exported without the
   drill origin is somewhere else, and would overlap nothing);
-- every part the STEP export found no model for has a stand-in (an invisible part cannot collide);
+- every part of the placement file has a body in the STEP or a stand-in (an invisible part cannot collide);
 - every body in the STEP belongs to a part in the placement file.
 """
 
@@ -45,21 +45,35 @@ class BoardModel:
         self.step, self.pos, self.cpl = Path(step), Path(pos), Path(cpl) if cpl else None
         self.rows = list(csv.DictReader(self.pos.open(encoding='utf-8')))
         self.pcb, self.parts, self.unmatched = None, {}, []
-        found = {}
+        found, bodies = {}, []
         for child in import_step(self.step).children:
             if child.label.endswith('_PCB'):
                 self.pcb = Compound(child.solids()) if len(child.solids()) > 1 else child.solids()[0]
-                continue
+            else:
+                bodies.append(child)
+        for child in bodies:
             p = child.location.position
-            row = min(self.rows, key=lambda r: (float(r['PosX']) - p.X) ** 2 + (float(r['PosY']) - p.Y) ** 2,
-                      default=None)
-            if row is None or abs(float(row['PosX']) - p.X) + abs(float(row['PosY']) - p.Y) > MATCH:
+            row = self._row(p)
+            if row is None:
                 self.unmatched.append(f'{child.label} at ({p.X:.2f}, {p.Y:.2f})')
                 continue
             found.setdefault(row['Ref'], []).extend(child.solids())
         for ref, solids in found.items():
             self.parts[ref] = solids[0] if len(solids) == 1 else Compound(solids)
         self.values = {r['Ref']: r['Val'] for r in self.rows}
+
+    def _row(self, p):
+        """The placement-file row of a body at `p`: the part at that position, and of two parts back to back the
+        one on the body's side of the board."""
+        def off(row):
+            return abs(float(row['PosX']) - p.X) + abs(float(row['PosY']) - p.Y)
+
+        near = sorted((r for r in self.rows if off(r) <= MATCH), key=off)
+        if len({r['Side'] for r in near}) > 1 and self.pcb is not None:
+            bb = self.pcb.bounding_box()
+            side = 'top' if p.Z > (bb.min.Z + bb.max.Z) / 2 else 'bottom'
+            near = [r for r in near if r['Side'] == side]
+        return near[0] if near else None
 
     def assembled(self):
         """References the fab fits (the CPL's), or every part when there is no CPL."""
@@ -131,11 +145,11 @@ def _check(step, pos, model, cpl=None, outline_box=None, no_model=(), params=Non
         out['items'] = len(result['items'])
     out['overlaps'] = [{'a': a, 'b': b, 'mm3': round(v, 3)} for a, b, v in hits]
     out['stand_ins'] = stand_ins
-    out['without_body'] = sorted(set(no_model) - set(stand_ins))
+    out['without_body'] = sorted((set(no_model) | set(board.values) - set(board.parts)) - set(stand_ins))
     if hits:
         problems.append(f'{len(hits)} overlaps: ' + '; '.join(f'{a} <-> {b} ({v:.2f} mm3)' for a, b, v in hits[:10]))
     if out['without_body']:
-        problems.append('parts without a 3D body (no KiCad model, no stand-in): ' + ', '.join(out['without_body']))
+        problems.append('parts without a 3D body (none in the STEP, no stand-in): ' + ', '.join(out['without_body']))
     if board.unmatched:
         problems.append('STEP bodies that belong to no placed part: ' + ', '.join(board.unmatched[:10]))
     out.update({'problems': problems, 'ok': not problems, 'seconds': round(time.time() - t0, 1)})

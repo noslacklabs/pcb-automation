@@ -435,26 +435,12 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0):
 
 # ---------------------------------------------------------------------- silkscreen
 def silk_refs(b, size=0.8, thickness=0.15, gap=0.15, skip=('H', 'TP')):
-    """Move each reference left on F.Fab to F.SilkS where it fits: beside its own courtyard, clear of every
-    pad and via (plus gap), every other courtyard, the board edge and the references already placed.
-    Parts with no room keep the reference on F.Fab. Returns (moved, kept)."""
+    """Move each reference left on the fabrication layer to the silkscreen of its side where it fits: beside its
+    own courtyard, clear of every pad and via of that side (plus gap), every other courtyard, the board edge and
+    the references already placed. Parts with no room keep the reference where it is. Returns (moved, kept)."""
     def hit(r, boxes):
         return any(r[0] < o[2] and r[2] > o[0] and r[1] < o[3] and r[3] > o[1] for o in boxes)
 
-    copper = [box_mm(p, gap) for p in b.GetPads()]
-    copper += [box_mm(t, gap) for t in b.GetTracks() if is_via(t)]
-    courts = {}
-    for fp in b.GetFootprints():
-        fp.BuildCourtyardCaches()
-        cy = fp.GetCourtyard(pcbnew.F_CrtYd)
-        if cy.OutlineCount():
-            bb = cy.BBox()
-            courts[fp.GetReference()] = (pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY()),
-                                         pcbnew.ToMM(bb.GetRight()), pcbnew.ToMM(bb.GetBottom()))
-    texts = [box_mm(fp.Reference()) for fp in b.GetFootprints() if fp.Reference().GetLayer() == pcbnew.F_SilkS
-             and fp.Reference().IsVisible()]
-    texts += [box_mm(g) for fp in b.GetFootprints() for g in fp.GraphicalItems() if g.GetLayer() == pcbnew.F_SilkS]
-    texts += [box_mm(d) for d in b.GetDrawings() if d.GetLayer() == pcbnew.F_SilkS]
     outline = pcbnew.SHAPE_POLY_SET()
     b.GetBoardPolygonOutlines(outline, False)
     edge = outline.Outline(0)
@@ -463,37 +449,53 @@ def silk_refs(b, size=0.8, thickness=0.15, gap=0.15, skip=('H', 'TP')):
         return all(edge.PointInside(_point(x, y)) for x in (r[0] - m, r[2] + m) for y in (r[1] - m, r[3] + m))
 
     moved, kept = 0, 0
-    for fp in sorted(b.GetFootprints(), key=lambda f: f.GetReference()):
-        ref = fp.Reference()
-        if ref.GetLayer() != pcbnew.F_Fab or fp.GetReference().startswith(tuple(skip)) or fp.GetReference() not in courts:
-            continue
-        own = courts[fp.GetReference()]
-        others = [c for r, c in courts.items() if r != fp.GetReference()]
-        ref.SetLayer(pcbnew.F_SilkS)
-        ref.SetTextSize(pcbnew.VECTOR2I(MM(size), MM(size)))
-        ref.SetTextThickness(MM(thickness))
-        cx, cy = (own[0] + own[2]) / 2, (own[1] + own[3]) / 2
-        placed = False
-        for angle in (0, 90):
-            ref.SetTextAngleDegrees(angle)
-            ref.SetPosition(pcbnew.VECTOR2I(0, 0))
-            w0 = box_mm(ref)
-            tw, th = w0[2] - w0[0], w0[3] - w0[1]
-            for x, y in ((cx, own[1] - th / 2 - 0.05), (cx, own[3] + th / 2 + 0.05),
-                         (own[0] - tw / 2 - 0.05, cy), (own[2] + tw / 2 + 0.05, cy)):
-                ref.SetPosition(_point(x, y))
-                r = box_mm(ref)
-                if inside(r) and not hit(r, copper) and not hit(r, others) and not hit(r, texts):
-                    texts.append(box_mm(ref, 0.1))
-                    placed = True
+    for copper_layer, silk, fab, courtyard in ((pcbnew.F_Cu, pcbnew.F_SilkS, pcbnew.F_Fab, pcbnew.F_CrtYd),
+                                               (pcbnew.B_Cu, pcbnew.B_SilkS, pcbnew.B_Fab, pcbnew.B_CrtYd)):
+        copper = [box_mm(p, gap) for p in b.GetPads() if p.IsOnLayer(copper_layer) or p.GetDrillSize().x]
+        copper += [box_mm(t, gap) for t in b.GetTracks() if is_via(t)]
+        courts = {}
+        for fp in b.GetFootprints():
+            fp.BuildCourtyardCaches()
+            cy = fp.GetCourtyard(courtyard)
+            if cy.OutlineCount():
+                bb = cy.BBox()
+                courts[fp.GetReference()] = (pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY()),
+                                             pcbnew.ToMM(bb.GetRight()), pcbnew.ToMM(bb.GetBottom()))
+        texts = [box_mm(fp.Reference()) for fp in b.GetFootprints() if fp.Reference().GetLayer() == silk
+                 and fp.Reference().IsVisible()]
+        texts += [box_mm(g) for fp in b.GetFootprints() for g in fp.GraphicalItems() if g.GetLayer() == silk]
+        texts += [box_mm(d) for d in b.GetDrawings() if d.GetLayer() == silk]
+        for fp in sorted(b.GetFootprints(), key=lambda f: f.GetReference()):
+            ref = fp.Reference()
+            if ref.GetLayer() != fab or fp.GetReference().startswith(tuple(skip)) or fp.GetReference() not in courts:
+                continue
+            own = courts[fp.GetReference()]
+            others = [c for r, c in courts.items() if r != fp.GetReference()]
+            ref.SetLayer(silk)
+            ref.SetTextSize(pcbnew.VECTOR2I(MM(size), MM(size)))
+            ref.SetTextThickness(MM(thickness))
+            cx, cy = (own[0] + own[2]) / 2, (own[1] + own[3]) / 2
+            placed = False
+            for angle in (0, 90):
+                ref.SetTextAngleDegrees(angle)
+                ref.SetPosition(pcbnew.VECTOR2I(0, 0))
+                w0 = box_mm(ref)
+                tw, th = w0[2] - w0[0], w0[3] - w0[1]
+                for x, y in ((cx, own[1] - th / 2 - 0.05), (cx, own[3] + th / 2 + 0.05),
+                             (own[0] - tw / 2 - 0.05, cy), (own[2] + tw / 2 + 0.05, cy)):
+                    ref.SetPosition(_point(x, y))
+                    r = box_mm(ref)
+                    if inside(r) and not hit(r, copper) and not hit(r, others) and not hit(r, texts):
+                        texts.append(box_mm(ref, 0.1))
+                        placed = True
+                        break
+                if placed:
                     break
             if placed:
-                break
-        if placed:
-            moved += 1
-        else:
-            ref.SetLayer(pcbnew.F_Fab)
-            ref.SetTextAngleDegrees(0)
-            ref.SetPosition(fp.GetPosition())
-            kept += 1
+                moved += 1
+            else:
+                ref.SetLayer(fab)
+                ref.SetTextAngleDegrees(0)
+                ref.SetPosition(fp.GetPosition())
+                kept += 1
     return moved, kept
