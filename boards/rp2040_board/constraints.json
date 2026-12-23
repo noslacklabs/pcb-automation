@@ -1,0 +1,23 @@
+{
+ "units": "mm",
+ "source": "enclosure.py",
+ "frame": {"origin": [100.0, 120.0], "y": "up"},
+ "thickness": 1.6,
+ "outline": [[2.5, 2.5], [36.5, 2.5], [36.5, 66.5], [2.5, 66.5]],
+ "holes": [
+  {"ref": "H1", "at": [5.7, 5.7], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"},
+  {"ref": "H2", "at": [33.3, 5.7], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"},
+  {"ref": "H3", "at": [5.7, 63.3], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"},
+  {"ref": "H4", "at": [33.3, 63.3], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"}
+ ],
+ "fixed": [
+  {"ref": "J1", "at": [19.5, 5.7], "rot": 0.0, "anchor": "origin", "side": "front", "check": [{"pad": "A6", "at": [19.25, 9.745]}]},
+  {"ref": "J2", "at": [5.53, 10.37], "rot": 180.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "20", "at": [5.53, 58.63]}]},
+  {"ref": "J3", "at": [33.47, 10.37], "rot": 180.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "20", "at": [33.47, 58.63]}]},
+  {"ref": "J4", "at": [15.69, 63.5], "rot": 90.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "4", "at": [23.31, 63.5]}]},
+  {"ref": "SW1", "at": [23.9, 51.0], "rot": 0.0, "anchor": "center", "side": "front", "check": []},
+  {"ref": "SW2", "at": [15.1, 51.0], "rot": 0.0, "anchor": "center", "side": "front", "check": []},
+  {"ref": "D1", "at": [19.5, 55.0], "rot": 0.0, "anchor": "center", "side": "front", "check": []}
+ ],
+ "keepouts": []
+}

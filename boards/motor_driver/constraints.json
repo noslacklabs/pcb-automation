@@ -1,0 +1,19 @@
+{
+ "units": "mm",
+ "source": "boards/motor_driver/enclosure.py",
+ "frame": {"origin": [100.0, 120.0], "y": "up"},
+ "thickness": 1.6,
+ "outline": [[2.5, 2.5], [56.5, 2.5], [56.5, 50.5], [2.5, 50.5]],
+ "holes": [
+  {"ref": "H1", "at": [6.2, 6.2], "footprint": "MountingHole:MountingHole_3.2mm_M3", "value": "M3"},
+  {"ref": "H2", "at": [6.2, 46.8], "footprint": "MountingHole:MountingHole_3.2mm_M3", "value": "M3"},
+  {"ref": "H3", "at": [52.8, 6.2], "footprint": "MountingHole:MountingHole_3.2mm_M3", "value": "M3"},
+  {"ref": "H4", "at": [52.8, 46.8], "footprint": "MountingHole:MountingHole_3.2mm_M3", "value": "M3"}
+ ],
+ "fixed": [
+  {"ref": "J1", "at": [14.0, 6.65], "rot": 0.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "2", "at": [19.0, 6.65]}]},
+  {"ref": "J2", "at": [52.35, 27.0], "rot": 90.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "2", "at": [52.35, 32.0]}]},
+  {"ref": "J3", "at": [6.0, 39.93], "rot": 0.0, "anchor": "pad:1", "side": "front", "check": [{"pad": "10", "at": [6.0, 17.07]}]}
+ ],
+ "keepouts": []
+}

@@ -1,0 +1,23 @@
+{
+ "units": "mm",
+ "source": "enclosure.py",
+ "frame": {"origin": [100.0, 100.0], "y": "up"},
+ "thickness": 1.6,
+ "outline": [[2.5, 2.5], [39.5, 2.5], [46.5, 9.5], [46.5, 32.5], [9.5, 32.5], [2.5, 25.5]],
+ "holes": [
+  {"ref": "H1", "at": [6.0, 6.0], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"},
+  {"ref": "H2", "at": [43.0, 29.0], "footprint": "MountingHole:MountingHole_2.2mm_M2", "value": "M2"}
+ ],
+ "fixed": [
+  {"ref": "BT1", "at": [24.5, 17.5], "rot": 0.0, "anchor": "origin", "side": "back", "check": [{"pad": "1", "at": [9.85, 17.5]}]},
+  {"ref": "U2", "at": [42.5, 17.5], "rot": 0.0, "anchor": "origin", "side": "front", "check": [{"pad": "1", "at": [41.8, 17.9]}]},
+  {"ref": "D1", "at": [33.5, 7.5], "rot": 0.0, "anchor": "center", "side": "front", "check": []}
+ ],
+ "keepouts": [
+  {"name": "No ground copper at the sensor", "rect": [39.5, 14.5, 46.5, 20.5], "no": ["fills"], "layers": ["F.Cu", "B.Cu"]},
+  {"name": "No copper under screw H1", "rect": [3.5, 3.5, 8.5, 8.5], "no": ["tracks", "vias", "fills"], "layers": ["F.Cu", "B.Cu"]},
+  {"name": "No copper under screw H2", "rect": [40.5, 26.5, 45.5, 31.5], "no": ["tracks", "vias", "fills"], "layers": ["F.Cu", "B.Cu"]},
+  {"name": "No copper on the ledge of post 1", "rect": [-1.0, 27.0, 8.0, 36.0], "no": ["tracks", "vias", "fills"], "layers": ["B.Cu"]},
+  {"name": "No copper on the ledge of post 2", "rect": [41.0, -1.0, 50.0, 8.0], "no": ["tracks", "vias", "fills"], "layers": ["B.Cu"]}
+ ]
+}
