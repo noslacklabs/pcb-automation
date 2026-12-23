@@ -204,10 +204,24 @@ def footprint_libraries(project_dir):
     return {name: Path(uri.replace('${KIPRJMOD}', str(Path(project_dir)))) for name, uri in found}
 
 
-def footprint_pads(footprint):
-    """Pad names of a stock footprint given as 'Library:Name'. Unnamed (mechanical) pads are left out."""
+def _footprint(footprint):
     lib, _, name = footprint.partition(':')
     path = footprint_dir() / f'{lib}.pretty' / f'{name}.kicad_mod'
     if not path.is_file():
         raise KiCadError(f'footprint {footprint} not found at {path}')
-    return set(re.findall(r'\(pad "([^"]+)"', path.read_text(encoding='utf-8')))
+    return path.read_text(encoding='utf-8')
+
+
+def footprint_pads(footprint):
+    """Pad names of a stock footprint given as 'Library:Name'. Unnamed (mechanical) pads are left out."""
+    return set(re.findall(r'\(pad "([^"]+)"', _footprint(footprint)))
+
+
+def footprint_model(footprint):
+    """The STEP file of a stock footprint's 3D model, or None when KiCad has none: the STEP export then lacks the part."""
+    models = footprint_dir().parent / '3dmodels'
+    for name in re.findall(r'\(model "\$\{KICAD\d*_3DMODEL_DIR\}/([^"]+)"', _footprint(footprint)):
+        for file in (models / name, *((models / name).with_suffix(s) for s in ('.step', '.stp'))):
+            if file.suffix.lower() in ('.step', '.stp') and file.is_file():
+                return file
+    return None

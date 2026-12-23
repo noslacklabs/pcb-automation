@@ -102,6 +102,16 @@ def test_a_failed_drc_is_reported_in_kicads_words():
     assert pipeline._problems('route', {'drc': drc}) == ['DRC ' + line for line in lines]
 
 
+def test_the_report_names_what_a_person_has_to_verify():
+    report = {'board': 'b', 'started': '', 'versions': {}, 'project': '.', 'ran': [], 'ok': True, 'stages': {
+        'schematic': {'ok': True, 'part_numbers': {'label': 'MPN', 'unknown': ['U1', 'BT1']}},
+        'interference': {'ok': True, 'stand_ins': ['U2']},
+        'fab': {'ok': True, 'fab': 'PCBWay', 'files': {'bom': 'x.csv'}, 'not_in_placement': ['J1']}}}
+    text = pipeline.summary(report)
+    assert 'MPN not verified (not in the offline table): U1, BT1.' in text and "stand-in, not the maker's: U2." in text
+    assert 'not in the placement file, as PCBWay asks for through-hole parts: J1.' in text
+
+
 def test_a_stage_that_cannot_run_is_a_failed_gate_with_its_reason(script, tmp_path, stages):
     calls, setting = stages
     setting['boom'] = 'route'

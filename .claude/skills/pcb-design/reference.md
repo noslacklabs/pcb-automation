@@ -17,7 +17,8 @@ return d.validate()
 
 - `part(ref, lib_id, value, footprint, pins, **fields)`: `pins` maps **every** pin number (as KiCad's symbol
   numbers it: `pcba part`) to a net name or `None`. Fields become symbol fields. The fab orders
-  by one of them: `LCSC` for JLCPCB, `MPN` for PCBWay (add `Manufacturer` when you know it).
+  by one of them: `LCSC` for JLCPCB, `MPN` for PCBWay (add `Manufacturer` when you know it). `Notes` goes to the
+  assembler in PCBWay's BOM (`Notes='do not wash'`).
 - A net on one sheet is drawn with local labels, on several sheets with global labels, a rail with power
   symbols. A design with sheets keeps all its parts on sheets.
 - Stock libraries only, unless `FILES` lists the project's own library folders and tables.
@@ -35,6 +36,13 @@ return d.validate()
 
 `frame.origin` is where the enclosure's corner sits on the KiCad page; it becomes the drill origin, so
 every fab file and the STEP are in the enclosure's frame. A fixed part is locked: `layout()` cannot move it.
+
+- `fixed` also takes `'side': 'back'`. A part on the back is flipped top to bottom: at rotation 0 its pad 1 stays on
+  the left, seen from the front. The same holds for `board.put(..., side='back')`. A `check` pad proves it.
+- `keepouts`: `no` lists any of `footprints` (the default), `tracks`, `vias`, `fills`; `layers` is `['F.Cu']` unless given,
+  so name both layers for screws. No stitching via and no closing track goes where the area forbids it.
+- `layout(board)` can read the enclosure's numbers instead of repeating them:
+  `mech.constants_of(HERE / 'enclosure.py')['PCB_X0']` gives the constants at the top of that file without running it.
 
 `model(board, **params)` returns `{'items': [(label, shape)], 'allowed': [(a, b)], 'stand_ins': [refs]}`:
 
@@ -56,6 +64,7 @@ Positions are mm in the enclosure frame.
 | `board.put(ref, x, y, rot=0, at='center', side=None)` | place a part; `at`: `center`, `origin`, `ll`, `pad:N`; `side`: `front` or `back` (default: the side it is on, at first the front) |
 | `board.place_near(ref, x, y, rots=(0, 90), gap=0.4, side=None)` | the nearest free spot to a point (a pin: `*board.pad_xy(ref, pin)`) on that side |
 | `board.pad_xy(ref, pin)` | a pad's position |
+| `board.text('5V', x, y, side='front', size=None)` | silkscreen text, by default as high as the fab prints well |
 | `board.occ[ref]` | a placed part's box `(x0, y0, x1, y1)` |
 | `board.edge_strips(w)` | no tracks within `w` mm of the edge; only for an outline of horizontal and vertical edges |
 | `board.blocked.append((x0, y0, x1, y1))` | keep the packer out of an area (a corridor for a pair) |

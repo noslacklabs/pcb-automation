@@ -65,6 +65,14 @@ def test_a_footprint_with_fewer_pads_is_reported(capsys):
     assert 'pins without a pad: 4, 5' in capsys.readouterr().out
 
 
+@pytest.mark.kicad
+def test_a_footprint_without_a_3d_model_is_named(capsys):
+    """The interference stage would fail on it after a whole build."""
+    for footprint, missing in (('Package_TO_SOT_SMD:SOT-23-5', False), ('Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12', True)):
+        cli.main(['part', 'Regulator_Linear:AP2112K-3.3', '--footprint', footprint])
+        assert ('no 3D model in KiCad' in capsys.readouterr().out) is missing
+
+
 @pytest.mark.copper
 def test_the_parts_table_is_searched_offline(capsys):
     assert cli.main(['parts', '10k 0603']) == 0

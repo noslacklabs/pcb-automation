@@ -5,6 +5,7 @@ docs/supported-boards.md calls a feature supported when a board here, or an acce
 
 import csv
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,9 @@ def test_parts_on_both_sides(tmp_path):
     cpl = {r['Designator']: r['Layer'] for r in csv.DictReader((out / 'fab' / 'two_side-cpl.csv').open(encoding='utf-8'))}
     assert cpl == {'C1': 'Bottom', 'R2': 'Bottom', 'D2': 'Bottom', 'R1': 'Top', 'D1': 'Top'}
     assert stages['route']['finish']['silk_refs_moved'] >= 4              # the back's references are on its silkscreen
+    texts = re.findall(r'\(gr_text "(\w+)".*?\(layer "([\w.]+)"', (out / 'two_side.kicad_pcb').read_text(encoding='utf-8'), re.S)
+    assert sorted(texts) == [('back', 'B.SilkS'), ('front', 'F.SilkS')]
+    assert '(title "Parts on both sides")' in (out / 'two_side.kicad_sch').read_text(encoding='utf-8')
 
 
 def test_a_symbol_of_several_units(tmp_path):
@@ -44,6 +48,7 @@ def test_the_same_board_for_pcbway(tmp_path):
     stages, out = build('two_side', tmp_path, 'pcbway')
     bom = list(csv.DictReader((out / 'fab' / 'two_side-bom.csv').open(encoding='utf-8')))
     assert {r['Designator']: r['Mfg Part #'] for r in bom} == {'C1': 'CL10A105KB8NNNC', 'D1,D2': 'KT-0603R', 'R1,R2': '0603WAF1001T5E'}
+    assert {r['Designator']: r['Your Instructions / Notes'] for r in bom} == {'C1': 'do not wash', 'D1,D2': '', 'R1,R2': ''}
     centroid = list(csv.DictReader((out / 'fab' / 'two_side-cpl.csv').open(encoding='utf-8')))
     assert {r['Ref'] for r in centroid} == {'C1', 'D1', 'D2', 'R1', 'R2'} and stages['fab']['corrected'] == {}
     rules = json.loads((out / 'two_side.kicad_pro').read_text(encoding='utf-8'))['board']['design_settings']['rules']

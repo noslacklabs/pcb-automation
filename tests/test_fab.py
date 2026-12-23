@@ -35,7 +35,7 @@ def pack(**changes):
 def test_kicads_bom_and_placement_file_are_read():
     bom, pos = fab.parse_bom(BOM), fab.parse_pos(POS)
     assert bom[0] == {'value': '1uF', 'refs': ['C1', 'C2'], 'footprint': 'Capacitor_SMD:C_0603_1608Metric',
-                      'lcsc': 'C15849', 'mpn': '', 'manufacturer': '', 'qty': 2}
+                      'lcsc': 'C15849', 'mpn': '', 'manufacturer': '', 'notes': '', 'qty': 2}
     assert bom[2]['lcsc'] == '' and [p['ref'] for p in pos] == ['C1', 'C2', 'J1', 'L1']
     assert pos[2]['x'] == 19.0 and pos[2]['y'] == 5.7 and pos[3]['side'] == 'bottom'
 
@@ -85,6 +85,15 @@ def test_a_board_that_is_off_as_a_whole_fails_against_the_constraints_outline():
     assert pack(outline=[2.5, 2.5, 35.5, 43.5])['ok']                        # half the edge line's width is no difference
 
 
+def test_an_outline_that_lost_its_cut_corner_fails():
+    """Mutation: the box is the same, the shape is not. A point more on a straight edge is no difference."""
+    want = [[2.5, 2.5], [35.5, 2.5], [35.5, 40.5], [32.5, 43.5], [2.5, 43.5]]
+    box = [2.5, 2.5, 35.5, 43.5]
+    assert pack(outline=box, wanted=want, corners=[*want, [2.5, 20.0]])['ok']
+    result = pack(outline=box, wanted=want, corners=[[2.5, 2.5], [35.5, 2.5], [35.5, 43.5], [2.5, 43.5]])
+    assert not result['ok'] and 'another shape' in result['problems'][0] and '(35.5, 43.5)' in result['problems'][0]
+
+
 def test_a_bom_line_without_an_lcsc_number_fails_unless_the_part_is_consigned():
     result = pack(consigned=[])
     assert not result['ok'] and result['problems'] == ['BOM lines without a number (LCSC number): L1']
@@ -97,6 +106,8 @@ def test_the_bom_has_the_fabs_columns():
     parts = {'C1': {'mount': 'SMD'}, 'C2': {'mount': 'SMD'}, 'J1': {'mount': 'THT'}, 'L1': {'mount': ''}}
     assert fab.bom_table(bom, WAY, parts, consigned=['L1']).splitlines()[1:] == [
         '"1","C1,C2","","Surface mount",""', '"2","J1","TYPE-C-31-M-12","Thru-hole",""', '"3","L1","","","supplied by the customer"']
+    noted = [{**line, 'notes': 'do not wash'} for line in bom]
+    assert fab.bom_table(noted, WAY, parts, consigned=['L1']).splitlines()[3].endswith('"supplied by the customer; do not wash"')
     with pytest.raises(fab.FabError, match='price'):
         fab.bom_table(bom, {**WAY, 'bom': [['Price', '{price}']]})
 

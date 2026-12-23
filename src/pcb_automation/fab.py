@@ -41,10 +41,10 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import copper, fabs, kicad, worker
+from . import copper, fabs, geometry, kicad, worker
 
 TECH_LAYERS = ['F.Paste', 'B.Paste', 'F.Silkscreen', 'B.Silkscreen', 'F.Mask', 'B.Mask', 'Edge.Cuts']
-BOM_FIELDS = ('Value', 'Reference', 'Footprint', 'LCSC', 'MPN', 'Manufacturer', '${QUANTITY}')
+BOM_FIELDS = ('Value', 'Reference', 'Footprint', 'LCSC', 'MPN', 'Manufacturer', 'Notes', '${QUANTITY}')
 MOUNT = {'SMD': 'Surface mount', 'THT': 'Thru-hole'}
 _NO_MODEL = re.compile(r'Could not add 3D model for (\S+?)\.?$', re.M)
 TOLERANCE = 0.01
@@ -80,19 +80,24 @@ def _board_frame(pcb):
             'mount': 'SMD' if a & pcbnew.FP_SMD else 'THT' if a & pcbnew.FP_THROUGH_HOLE else '',
             'fields': {str(f.GetName()): str(f.GetText()) for f in fp.GetFields() if f.GetText()},
             'pads_off_mm': round(((x - fp.GetPosition().x) ** 2 + (y - fp.GetPosition().y) ** 2) ** 0.5 / 1e6, 3)}
+    edge = pcbnew.SHAPE_POLY_SET()
+    b.GetBoardPolygonOutlines(edge, False)
+    line = edge.Outline(0) if edge.OutlineCount() else None
+    corners = [line.CPoint(i) for i in range(line.PointCount())] if line else []
     return {'copper_layers': [str(b.GetStandardLayerName(layer)) for layer in stack],
             'layer_names': {str(b.GetStandardLayerName(layer)): str(b.GetLayerName(layer)) for layer in stack},
+            'corners': [[round(mm(p.x - aux.x), 4), round(-mm(p.y - aux.y), 4)] for p in corners],
             'outline_box': [round(v, 4) for v in (x0, y0, x1, y1)], 'drill_origin': [mm(aux.x), mm(aux.y)],
             'vias': [[d, h, n] for (d, h), n in sorted(vias.items())], 'parts': parts}
 
 
 def parse_bom(text):
-    """kicad-cli's BOM (BOM_FIELDS) -> [{'value', 'refs', 'footprint', 'lcsc', 'mpn', 'manufacturer', 'qty'}]."""
+    """kicad-cli's BOM (BOM_FIELDS) -> [{'value', 'refs', 'footprint', 'lcsc', 'mpn', 'manufacturer', 'notes', 'qty'}]."""
     rows = []
     for row in csv.DictReader(io.StringIO(text)):
         refs = [r.strip() for r in row['Reference'].split(',') if r.strip()]
         rows.append({'value': row['Value'], 'refs': refs, 'footprint': row['Footprint'], 'lcsc': row['LCSC'].strip(),
-                     'mpn': row['MPN'].strip(), 'manufacturer': row['Manufacturer'].strip(),
+                     'mpn': row['MPN'].strip(), 'manufacturer': row['Manufacturer'].strip(), 'notes': (row.get('Notes') or '').strip(),
                      'qty': int(row['${QUANTITY}'] or len(refs))})
     return rows
 
@@ -124,7 +129,7 @@ def bom_table(bom, formats, parts=None, consigned=()):
         mounts = sorted({MOUNT[m] for r in line['refs'] if (m := (parts or {}).get(r, {}).get('mount'))})
         sent = all(r in set(consigned) for r in line['refs'])
         rows.append({**line, 'item': i, 'refs': ','.join(line['refs']), 'part': line.get(number, ''), 'supplier': line['lcsc'],
-                     'mount': ', '.join(mounts), 'supplier_notes': 'supplied by the customer' if sent else ''})
+                     'mount': ', '.join(mounts), 'supplier_notes': '; '.join(filter(None, ['supplied by the customer' if sent else '', line.get('notes')]))})
     return table(formats['bom'], rows, quote=True)
 
 
@@ -140,12 +145,20 @@ def no_model(text):
     return sorted(set(_NO_MODEL.findall(text)))
 
 
-def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, field='LCSC', label='LCSC number', unlisted=()):
+def _off_outline(points, outline):
+    """The points that are not on the closed line through `outline`."""
+    edges = list(zip(outline, outline[1:] + outline[:1]))
+    return [p for p in points if not any(geometry.seg_point_dist(*a, *b, *p) <= EDGE for a, b in edges)]
+
+
+def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, field='LCSC', label='LCSC number', unlisted=(),
+          corners=None, wanted=None):
     """The pack's gate, on plain data. Returns {'ok', 'problems', ...}. See the module's description.
 
     `bom` is None for a fab that makes bare boards. `field` is the part field the fab orders by, `label` its name in
     words; `unlisted` are the assembled parts the fab wants in the BOM only (through-hole parts).
-    `box` is the outline's box as the board has it, `outline` the box the constraints give.
+    `box` is the outline's box as the board has it, `outline` the box the constraints give; `corners` and `wanted` are
+    the two outlines' corners.
     """
     problems = []
     missing = [layer for layer in layers if not gerbers.get(layer)]
@@ -163,6 +176,9 @@ def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, fiel
     if outline and any(abs(a - b) > EDGE for a, b in zip(box, outline)):
         problems.append(f'the board outline is at {box}, the constraints put it at {outline} (from the drill origin): '
                         'the drill origin is missing or moved, or the layout is older than the constraints')
+    elif corners is not None and wanted and (off := _off_outline(corners, wanted) + _off_outline(wanted, corners)):
+        problems.append('the board outline has another shape than the constraints give it, at '
+                        + ', '.join(f'({x:g}, {y:g})' for x, y in off[:6]))
     x0, y0, x1, y1 = outline or box
     outside = [r['ref'] for r in cpl if not (x0 - TOLERANCE <= r['x'] <= x1 + TOLERANCE
                                              and y0 - TOLERANCE <= r['y'] <= y1 + TOLERANCE)]
@@ -179,11 +195,11 @@ def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, fiel
             'without_number': bare, 'outside_outline': outside}
 
 
-def export(pcb, out=None, consigned=(), step=True, outline=None, house=None):
+def export(pcb, out=None, consigned=(), step=True, outline=None, house=None, corners=None):
     """Write the fab pack and the board STEP of `pcb` into `out` (default: <project>/fab) and check them.
 
     `house`: the board house (fabs.load; default JLCPCB). `consigned`: references that may have no part number (parts
-    sent to the assembler). `outline`: the outline's box from the constraints (mech.outline_box); without it the pack
+    sent to the assembler). `outline`: the outline's box from the constraints (mech.outline_box), `corners` its corners (mech.outline_points); without them the pack
     is only checked against the board itself, which does not show a missing drill origin. The schematic is the
     .kicad_sch next to the board. Returns the report.
     """
@@ -254,7 +270,7 @@ def export(pcb, out=None, consigned=(), step=True, outline=None, house=None):
               'outline_expected': outline, 'drill_origin': frame['drill_origin'],
               'fab': house['label'], 'files': {**files, 'pos': str(pos_file)}, 'assembled': sorted(r['ref'] for r in fitted),
               'corrected': corrected, 'off_centre': off_centre, 'extra_cost': fabs.extra_cost(house, frame['vias']),
-              'notes': house.get('notes', []),
+              'notes': house.get('notes', []), 'not_in_placement': sorted(unlisted),
               'gerber_files': len(list(gerb.iterdir())), 'parts': len(every)}
     step_file = None
     if step:
@@ -264,6 +280,6 @@ def export(pcb, out=None, consigned=(), step=True, outline=None, house=None):
         report['files']['step'] = str(step_file) if step_file else None
         report['no_model'] = no_model(r.stdout + r.stderr)
     report.update(check(layers, written, bom, cpl, frame['outline_box'], step_file or not step, consigned, outline,
-                        formats['part_field'], formats['part_label'], unlisted))
+                        formats['part_field'], formats['part_label'], unlisted, frame['corners'], corners))
     report['seconds'] = round(time.time() - t0, 1)
     return report

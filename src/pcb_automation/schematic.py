@@ -145,6 +145,9 @@ def generate(design, parent, batches=None, files=()):
             shutil.copyfile(src, sch.parent / src.name)
     if design.sheets:
         write_hierarchy(design, sch)
+    elif design.title:          # else the redraw writes the project's name there
+        text = _TITLE.sub(lambda m: f'\t\t(title {_quote(design.title)})', sch.read_text(encoding='utf-8'), count=1)
+        sch.write_text(text, encoding='utf-8', newline='\n')
     for file, ops in batches:
         copper.apply(sch.parent, ops, sheet=file)
     design.write_expected(sch.parent / 'expected_nets.json')

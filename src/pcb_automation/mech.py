@@ -168,9 +168,14 @@ def outline_box(c):
     It is what the fab files and the STEP are checked against: computed from the constraints alone,
     so a board that lost its drill origin cannot agree with it by being wrong the same way.
     """
-    c = validate(c)
-    xs, ys = [p[0] for p in c['outline']], [p[1] if c['frame']['y'] == 'up' else -p[1] for p in c['outline']]
+    xs, ys = zip(*outline_points(c))
     return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def outline_points(c):
+    """The outline's corners in the frame of outline_box: a cut corner does not show in the box."""
+    c = validate(c)
+    return [[p[0], p[1] if c['frame']['y'] == 'up' else -p[1]] for p in c['outline']]
 
 
 def frame(c):

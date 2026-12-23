@@ -56,7 +56,10 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
    - Supplies: `d.rail(...)` for nets drawn as power symbols; `d.power_flag(...)` on nets fed from a connector.
    - A repeated circuit is a function called once per instance: `sheet.block('LED2', led, drive='LED2')`.
    - PCBWay orders by manufacturer part number: give every fitted part `MPN` (and `Manufacturer` when you know it). The
-     table's MPN is in the `pcba parts` output.
+     table's MPN is in the `pcba parts` output. The table is JLCPCB's, so a part it does not have cannot be checked offline:
+     the report names it, and the user has to confirm it. PCBWay wants through-hole parts in the BOM only, not in the
+     placement file; the report names those too.
+   - `pcba part ... --footprint` also says when KiCad has no 3D model: that part needs a stand-in body in `model()`.
 4. **Run the schematic stage alone** until it passes:
    `... build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
 5. **The enclosure** (`enclosure.py`): set the board size, the holes, and fix the parts that sit in an

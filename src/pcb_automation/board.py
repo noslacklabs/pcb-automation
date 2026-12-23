@@ -62,6 +62,8 @@ SIDES = ('front', 'back')
 
 
 class Board:
+    silk = (0.8, 0.15)          # (height, line width) of silkscreen text: the fab's, given to `new`
+
     SPIRAL = sorted(((i * 0.5, j * 0.5) for i in range(-80, 81) for j in range(-80, 81)),
                     key=lambda d: d[0] ** 2 + d[1] ** 2)
 
@@ -90,6 +92,7 @@ class Board:
         if path.exists():
             path.unlink()
         self = cls(path, pcbnew.NewBoard(str(path)), frame, parts)
+        self.silk = tuple(silk)
         libs = kicad.footprint_libraries(path.parent)
         stock = kicad.footprint_dir()
         for ref, c in parts.items():
@@ -206,6 +209,20 @@ class Board:
             s.SetLayer(pcbnew.Edge_Cuts)
             s.SetWidth(MM(0.1))
             self.b.Add(s)
+
+    def text(self, text, x, y, side='front', size=None, rot=0.0):
+        """A line of silkscreen text centred at a frame point. `size` is its height in mm; by default the fab's own."""
+        height, line = self.silk
+        t = pcbnew.PCB_TEXT(self.b)
+        t.SetText(text)
+        t.SetLayer(pcbnew.F_SilkS if side == 'front' else pcbnew.B_SilkS)
+        t.SetMirrored(side != 'front')
+        t.SetPosition(self.frame.P(x, y))
+        t.SetTextSize(pcbnew.VECTOR2I(MM(size or height), MM(size or height)))
+        t.SetTextThickness(MM(line))
+        t.SetTextAngleDegrees(rot)
+        self.b.Add(t)
+        return t
 
     def hole(self, ref, x, y, footprint, value=''):
         """A hole that exists only on the board (no symbol): kept out of the BOM and the placement file."""

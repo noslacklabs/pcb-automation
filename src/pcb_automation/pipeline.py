@@ -135,6 +135,12 @@ class Board:
         c = self.constraints()
         return mech.outline_box(c if isinstance(c, dict) else mech.load(c))
 
+    def corners(self):
+        """The outline's corners in the same frame (mech.outline_points)."""
+        from . import mech
+        c = self.constraints()
+        return mech.outline_points(c if isinstance(c, dict) else mech.load(c))
+
     def target(self, name):
         """'file.py:function' with the file relative to the script's folder, or a function of the script."""
         value = _get(self.m, name)
@@ -196,7 +202,7 @@ def _route(b, done, engine=None, **_):
 
 def _fab(b, done, **_):
     from . import fab
-    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), house=b.fab)
+    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), corners=b.corners(), house=b.fab)
 
 
 def _interference(b, done, **_):
@@ -356,9 +362,24 @@ def _problems(stage, r):
     return found
 
 
+def _to_verify(stages):
+    """By name, what the numbers of the report could not verify: a person has to."""
+    nums, solid = (stages.get('schematic') or {}).get('part_numbers', {}), stages.get('interference') or {}
+    lines = []
+    if nums.get('unknown'):
+        lines.append(f"- {nums.get('label', 'Part number')} not verified (not in the offline table): " + ', '.join(nums['unknown'][:30])
+                     + (f" and {len(nums['unknown']) - 30} more" if len(nums['unknown']) > 30 else '') + '.')
+    if solid.get('stand_ins'):
+        lines.append("- 3D body by the board's own stand-in, not the maker's: " + ', '.join(solid['stand_ins'][:30]) + '.')
+    return ['', *lines] if lines else []
+
+
 def _before_ordering(f):
     """What the person who orders the board should know, from the fab stage's report."""
     lines = list(f.get('extra_cost', []))
+    if f.get('not_in_placement'):
+        lines.append(f"In the BOM and not in the placement file, as {f['fab']} asks for through-hole parts: "
+                     + ', '.join(f['not_in_placement'][:20]) + '.')
     if f.get('corrected'):
         lines.append(f"{len(f['corrected'])} parts are turned or moved in the placement file by {f['fab']}'s correction table "
                      '(pipeline.json, `corrected`).')
@@ -404,6 +425,7 @@ def summary(report):
     if c.get('unproven') or c.get('notes'):
         lines += ['', *[f'- Unproven: {u} (docs/supported-boards.md).' for u in c.get('unproven', [])],
                   *[f'- Note: {n}.' for n in c.get('notes', [])]]
+    lines += _to_verify(report['stages'])
     f = report['stages'].get('fab')
     if f and f.get('files'):
         root = Path(report['project'])

@@ -103,6 +103,8 @@ def describe(lib_id, footprint=None):
                                          'pins without a pad: ' + ', '.join(diff['pins_without_pad'])))
         if diff['pads_without_pin']:
             lines.append('  pads without a pin: ' + ', '.join(diff['pads_without_pin']))
+        if kicad.footprint_model(footprint) is None:
+            lines.append('  no 3D model in KiCad: the enclosure model needs a stand-in body for this part')
     return lines
 
 
