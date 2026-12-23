@@ -1,7 +1,7 @@
 """`pcba`: `build` runs a board script through every stage and stops at the first failed gate; `check` only reads it; `bench`
 routes the same boards with every engine; `doctor` shows what this machine has; `parity` compares a
 schematic with its declared netlist; `drc` is KiCad's verdict on a board; `part` and `parts` look up a
-symbol's pins and the fab's parts table when declaring a part.
+symbol's pins and the fab's parts table when declaring a part; `render` takes pictures of a board.
 """
 
 import argparse
@@ -77,6 +77,9 @@ def part(lib_id, footprint=None):
 def parts_table(spec):
     from . import library
     found = library.search(spec)
+    if not found and library.is_number(spec):
+        print(f'the bundled JLCPCB table has no part {spec.strip()} (offline; it holds Basic and some other parts)')
+        return 1
     if not found:
         print(f'nothing in the bundled JLCPCB table matches {spec!r} (offline; it holds Basic and some other parts)')
         return 1
@@ -105,6 +108,16 @@ def check_drc(board, with_parity=True):
     for line in kicad.describe_drc(report) + [f'warning {w}' for w in kicad.describe_warnings(report)]:
         print('  ' + line)
     return 0 if result['ok'] else 1
+
+
+def render(board, out=None):
+    pcb = Path(board)
+    if not pcb.is_file():
+        print(f'{pcb} does not exist')
+        return 2
+    for file in kicad.render(pcb, out):
+        print(file)
+    return 0
 
 
 def check_parity(schematic, expected=None, mutation=False):
@@ -151,7 +164,7 @@ def main(argv=None):
     p.add_argument('lib_id', help='Library:Symbol, e.g. Regulator_Linear:AP2112K-3.3')
     p.add_argument('--footprint', help='Library:Footprint whose pads the pins must have')
     p = commands.add_parser('parts', help="search the bundled JLCPCB table (offline) for a part")
-    p.add_argument('spec', help='"10k 0603", "100nF 0603", "red LED 0603", an MPN')
+    p.add_argument('spec', help='"10k 0603", "100nF 0603", "red LED 0603", an MPN, an LCSC number (C25804)')
     p = commands.add_parser('bench', help='route the same boards with every engine and compare')
     p.add_argument('scripts', nargs='+', help='board scripts')
     p.add_argument('--engines', default='copper,freerouting,freerouting+copper', help='comma-separated')
@@ -165,6 +178,9 @@ def main(argv=None):
     p = commands.add_parser('drc', help="KiCad's DRC on a board: errors, open connections, schematic parity")
     p.add_argument('board', help='the .kicad_pcb')
     p.add_argument('--no-parity', action='store_true', help='do not compare the board with its schematic')
+    p = commands.add_parser('render', help='pictures of a board from above and from below, with its parts')
+    p.add_argument('board', help='the .kicad_pcb')
+    p.add_argument('--out', help='folder for the two PNG files (default: next to the board)')
     args = parser.parse_args(argv)
     try:
         if args.command == 'build':
@@ -181,6 +197,8 @@ def main(argv=None):
             return check_parity(args.schematic, args.expected, args.mutation)
         if args.command == 'drc':
             return check_drc(args.board, not args.no_parity)
+        if args.command == 'render':
+            return render(args.board, args.out)
         return doctor()
     except (config.ConfigError, kicad.KiCadError, pipeline.PipelineError, fabs.FabError) as error:
         print(error)

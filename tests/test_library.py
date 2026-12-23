@@ -65,6 +65,33 @@ def test_a_footprint_with_fewer_pads_is_reported(capsys):
     assert 'pins without a pad: 4, 5' in capsys.readouterr().out
 
 
+FOOTPRINT = '''(footprint "T"
+	(attr through_hole)
+	(fp_rect (start -3.5 -4.5) (end 8 4.31) (layer "F.CrtYd"))
+	(fp_line (start -99 0) (end 99 0) (layer "F.SilkS"))
+	(pad "1" thru_hole rect (at 0 0) (size 2.5 2) (drill 1.3) (layers "*.Cu"))
+	(pad "2" thru_hole circle (at 5 1.5 90) (size 2.5 2) (drill oval 1.3 1) (layers "*.Cu"))
+	(pad "2" smd rect (at 9 0) (size 1 1) (layers "F.Cu"))
+	(pad "" smd rect (at 1 1) (size 1 1) (layers "F.Paste"))
+)'''
+
+
+def test_pad_positions_are_given_with_y_up():
+    """What hand-laid copper starts from. In the file Y runs down; in the board's frame it runs up."""
+    g = library.geometry(FOOTPRINT)
+    assert g['courtyard'] == [-3.5, -4.31, 8.0, 4.5]
+    assert g['pads']['1'] == [{'x': 0.0, 'y': 0.0, 'w': 2.5, 'h': 2.0, 'hole': 1.3}]
+    assert g['pads']['2'][0] == {'x': 5.0, 'y': -1.5, 'w': 2.0, 'h': 2.5, 'hole': 1.3} and len(g['pads']['2']) == 2
+    assert set(g['pads']) == {'1', '2'}
+
+
+@pytest.mark.kicad
+def test_the_command_prints_where_each_pin_lands(capsys):
+    cli.main(['part', 'Connector_Generic:Conn_01x02', '--footprint', 'Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical'])
+    out = capsys.readouterr().out
+    assert 'pad (0.00, -2.54) 1.7 x 1.7, hole 1' in out and 'courtyard (-1.77, -4.32) to (1.77, 1.77)' in out
+
+
 @pytest.mark.kicad
 def test_a_footprint_without_a_3d_model_is_named(capsys):
     """The interference stage would fail on it after a whole build."""
@@ -78,3 +105,22 @@ def test_the_parts_table_is_searched_offline(capsys):
     assert cli.main(['parts', '10k 0603']) == 0
     assert capsys.readouterr().out.startswith('C25804')
     assert cli.main(['parts', 'no such part xyz123']) == 1
+
+
+@pytest.mark.copper
+@pytest.mark.parametrize('spec, first, never', [
+    ('C2040', 'C2040', None),                                    # by its number, as the schematic stage verifies it
+    ('screw terminal 5.08', 'C474881', 'Resistor'),              # 5.08 was read as ohms, and 5.1 ohm resistors came back
+    ('CR2032 holder', 'C70377', None),
+    ('10k resistor 0603', 'C25804', None),
+])
+def test_a_search_finds_what_its_words_say(capsys, spec, first, never):
+    assert cli.main(['parts', spec]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(first + ' ') and (never is None or never not in out)
+
+
+@pytest.mark.copper
+def test_a_number_the_table_does_not_hold_is_said_to_be_missing(capsys):
+    assert cli.main(['parts', 'C999999999']) == 1
+    assert "the bundled JLCPCB table has no part C999999999" in capsys.readouterr().out

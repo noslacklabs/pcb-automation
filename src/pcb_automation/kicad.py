@@ -69,6 +69,18 @@ def parse_drc(report):
             'ok': errors == 0 and not open_ and not parity}
 
 
+def render(pcb, out=None, sides=('top', 'bottom'), width=1600, height=1200):
+    """Pictures of a board with its parts, from KiCad's 3D view: `<name>-top.png` and `<name>-bottom.png` next to it."""
+    pcb = Path(pcb)
+    files = []
+    for side in sides:
+        file = (Path(out) if out else pcb.parent) / f'{pcb.stem}-{side}.png'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        run('pcb', 'render', '--side', side, '--width', width, '--height', height, '--background', 'opaque', '-o', file, pcb)
+        files.append(file)
+    return files
+
+
 def drc_report(pcb, parity=True, refill=False, save=False):
     """KiCad's raw DRC report of a board, all severities. `refill` fills the zones first; `save` keeps that fill."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -220,7 +232,8 @@ def footprint_libraries(project_dir):
     return {name: Path(uri.replace('${KIPRJMOD}', str(Path(project_dir)))) for name, uri in found}
 
 
-def _footprint(footprint):
+def footprint_text(footprint):
+    """The .kicad_mod file of a stock footprint given as 'Library:Name'."""
     lib, _, name = footprint.partition(':')
     path = footprint_dir() / f'{lib}.pretty' / f'{name}.kicad_mod'
     if not path.is_file():
@@ -230,18 +243,18 @@ def _footprint(footprint):
 
 def footprint_pads(footprint):
     """Pad names of a stock footprint given as 'Library:Name'. Unnamed (mechanical) pads are left out."""
-    return set(re.findall(r'\(pad "([^"]+)"', _footprint(footprint)))
+    return set(re.findall(r'\(pad "([^"]+)"', footprint_text(footprint)))
 
 
 def footprint_has_no_body(footprint):
     """True for a hole or a test pad: KiCad leaves it out of the placement files, so nobody looks for its body."""
-    return bool(re.search(r'\(attr [^)]*exclude_from_pos_files', _footprint(footprint)))
+    return bool(re.search(r'\(attr [^)]*exclude_from_pos_files', footprint_text(footprint)))
 
 
 def footprint_model(footprint):
     """The STEP file of a stock footprint's 3D model, or None when KiCad has none: the STEP export then lacks the part."""
     models = footprint_dir().parent / '3dmodels'
-    for name in re.findall(r'\(model "\$\{KICAD\d*_3DMODEL_DIR\}/([^"]+)"', _footprint(footprint)):
+    for name in re.findall(r'\(model "\$\{KICAD\d*_3DMODEL_DIR\}/([^"]+)"', footprint_text(footprint)):
         for file in (models / name, *((models / name).with_suffix(s) for s in ('.step', '.stp'))):
             if file.suffix.lower() in ('.step', '.stp') and file.is_file():
                 return file
