@@ -22,5 +22,5 @@ def test_the_template_passes_every_gate(tmp_path):
     report = pipeline.run(TEMPLATE / 'board.py', out=tmp_path)
     assert report['ok'], pipeline.summary(report)
     assert report['ran'] == list(pipeline.STAGES)
-    assert report['stages']['fab']['without_lcsc'] == []                    # J1 is DNP: not in the BOM
+    assert report['stages']['fab']['without_number'] == []                    # J1 is DNP: not in the BOM
     assert report['stages']['interference']['overlaps'] == []

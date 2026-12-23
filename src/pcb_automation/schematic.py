@@ -151,11 +151,12 @@ def generate(design, parent, batches=None, files=()):
     return sch
 
 
-def build(design, parent, redraw=True, files=()):
+def build(design, parent, redraw=True, files=(), part_field='LCSC', part_label='LCSC number'):
     """Generate the design's KiCad project in `parent/<design name>` and judge it.
 
     Returns the report; 'ok' is the gate: no ERC error, no netlist difference, no part problem, and
-    no sheet whose redraw changed the netlist. `redraw=False` skips `sch_tidy`; `files` as in `generate`.
+    no sheet whose redraw changed the netlist. `redraw=False` skips `sch_tidy`; `files` as in `generate`;
+    `part_field` and `part_label` as in parts.check.
     """
     batches = design.sheet_ops()
     t0 = time.time()
@@ -168,7 +169,8 @@ def build(design, parent, redraw=True, files=()):
         report['tidy'] = tidy(design, sch)
     report['erc'] = kicad.erc(sch)
     report['parity'] = parity.check(sch, design.expected_nets())
-    report['lcsc'] = parts.check(design, copper.lcsc)
-    report['ok'] = (report['erc']['errors'] == 0 and report['parity']['differences'] == 0 and report['lcsc']['ok']
+    report['part_numbers'] = parts.check(design, copper.lcsc, part_field, part_label)
+    report['ok'] = (report['erc']['errors'] == 0 and report['parity']['differences'] == 0
+                    and report['part_numbers']['ok']
                     and all(t['netlist_identical'] for t in report.get('tidy', [])))
     return report

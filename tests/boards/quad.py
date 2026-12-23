@@ -4,11 +4,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import C, ROUTE, RULES, box, header, model  # noqa: E402
+from common import C, ROUTE, box, header, model  # noqa: E402
 
 from pcb_automation.intent import Design  # noqa: E402
 
-CONSTRAINTS, SETUP, MODEL = box(30, 22), {'layers': 2, 'rules': RULES}, 'model'
+CONSTRAINTS, SETUP, MODEL = box(30, 22), {'layers': 2}, 'model'
 
 
 def design(name='quad'):

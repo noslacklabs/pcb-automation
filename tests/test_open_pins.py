@@ -18,7 +18,7 @@ SETUP = {{'layers': 2}}
 def design():
     d = Design('slash')
     d.rail('GND', '+3V3')
-    d.part('J1', 'Connector:Conn_ARM_JTAG_SWD_10', 'SWD', 'Connector_PinHeader_1.27mm:PinHeader_2x05_P1.27mm_Vertical',
+    d.part('J1', 'Connector:Conn_ARM_JTAG_SWD_10', 'SWD', 'Connector_PinHeader_2.54mm:PinHeader_2x05_P2.54mm_Vertical',
            {{1: '+3V3', 2: 'SWDIO', 3: 'GND', 4: 'SWCLK', 5: 'GND', 6: None, 7: None, 8: None, 9: 'GND', 10: 'NRST'}})
     for i, net in enumerate(('SWDIO', 'SWCLK', 'NRST'), start=1):
         d.part(f'R{{i}}', 'Device:R', '10k', 'Resistor_SMD:R_0603_1608Metric', {{1: net, 2: '+3V3'}}, LCSC='C25804')

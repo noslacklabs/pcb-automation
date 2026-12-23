@@ -1,0 +1,61 @@
+{
+ "jlcpcb": {
+  "label": "JLCPCB",
+  "source": ["https://jlcpcb.com/capabilities/pcb-capabilities"],
+  "checked": "2026-12-23",
+  "rules": {"min_track": 0.127, "min_clearance": 0.127, "min_via": 0.45, "min_drill": 0.2, "copper_edge": 0.3,
+            "hole_to_hole": 0.25, "hole_clearance": 0.2},
+  "vias": [[0.6, 0.3], [0.45, 0.2]],
+  "silk": {"height": 1.0, "line": 0.15},
+  "limits": {"min_track": 0.1, "min_clearance": 0.1, "min_via": 0.25, "min_drill": 0.15, "copper_edge": 0.2,
+             "hole_to_hole": 0.2, "hole_clearance": 0.2, "via_ring": 0.05},
+  "pads": {"hole_to_hole": 0.45, "hole_clearance": 0.28, "ring": 0.18},
+  "multilayer": {
+   "limits": {"min_track": 0.09, "min_clearance": 0.09},
+   "pads": {"ring": 0.15, "hole_clearance_inner": 0.3}
+  },
+  "extra_cost": [
+   {"drill_below": 0.2, "why": "via holes under 0.2 mm"},
+   {"drill_below": 0.3, "via_below": 0.45, "why": "via holes under 0.3 mm in a via under 0.45 mm"}
+  ],
+  "bom": [["Comment", "{value}"], ["Designator", "{refs}"], ["Footprint", "{footprint}"], ["LCSC Part #", "{part}"],
+          ["Quantity", "{qty}"]],
+  "placement": {"columns": [["Designator", "{ref}"], ["Mid X", "{x:.4f}mm"], ["Mid Y", "{y:.4f}mm"],
+                            ["Layer", "{layer}"], ["Rotation", "{rotation:g}"]]},
+  "notes": ["Check every part's rotation in JLCPCB's placement preview before paying."]
+ },
+ "pcbway": {
+  "label": "PCBWay",
+  "source": ["https://www.pcbway.com/capabilities.html", "https://www.pcbway.com/assembly-file-requirements.html"],
+  "checked": "2026-12-23",
+  "rules": {"min_track": 0.15, "min_clearance": 0.15, "min_via": 0.5, "min_drill": 0.2, "copper_edge": 0.3,
+            "hole_to_hole": 0.3, "hole_clearance": 0.2},
+  "vias": [[0.6, 0.3], [0.5, 0.2]],
+  "silk": {"height": 0.8, "line": 0.15},
+  "limits": {"min_track": 0.1, "min_clearance": 0.1, "min_via": 0.45, "min_drill": 0.15, "copper_edge": 0.25,
+             "hole_to_hole": 0.28, "via_ring": 0.15},
+  "pads": {"hole_to_hole": 0.41, "ring": 0.15},
+  "extra_cost": [{"drill_below": 0.2, "why": "holes under 0.2 mm"}],
+  "placement": {"smd_only": true},
+  "notes": ["PCBWay's page does not give the centroid file's rotation convention: confirm the orientation of the parts with them before production."]
+ },
+ "oshpark": {
+  "label": "OSH Park",
+  "source": ["https://docs.oshpark.com/services/two-layer/", "https://docs.oshpark.com/services/four-layer/"],
+  "checked": "2026-12-23",
+  "rules": {"min_track": 0.1524, "min_clearance": 0.1524, "min_via": 0.508, "min_drill": 0.254, "copper_edge": 0.381,
+            "hole_to_hole": 0.25, "hole_clearance": 0.2},
+  "vias": [[0.6, 0.3], [0.508, 0.254]],
+  "silk": {"height": 0.8, "line": 0.127},
+  "limits": {"min_track": 0.1524, "min_clearance": 0.1524, "min_via": 0.508, "min_drill": 0.254, "copper_edge": 0.381,
+             "hole_to_hole": 0.127, "via_ring": 0.127},
+  "pads": {"ring": 0.127},
+  "multilayer": {
+   "rules": {"min_track": 0.127, "min_clearance": 0.127, "min_via": 0.4572, "hole_clearance": 0.254},
+   "vias": [[0.6, 0.3], [0.4572, 0.254]],
+   "limits": {"min_track": 0.127, "min_clearance": 0.127, "min_via": 0.4572, "via_ring": 0.1016},
+   "pads": {"ring": 0.1016, "hole_clearance_inner": 0.254}
+  },
+  "notes": ["OSH Park sends bare boards: the pack has no BOM and no placement file."]
+ }
+}

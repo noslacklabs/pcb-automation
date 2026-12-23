@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pcb_automation import geometry, mech, worker
+from pcb_automation import fabs, geometry, kicad, mech, worker
 
 pytestmark = pytest.mark.kicad
 JOBS = Path(__file__).resolve().parent / 'pcb_jobs.py'
@@ -225,3 +225,20 @@ def test_a_part_the_mechanics_fixed_on_the_back_cannot_be_asked_onto_the_front(t
     """Mutation: the same place, the other side."""
     out = job('fixed_side', tmp_path)
     assert out['kept'] and 'back' in out['refused'] and 'front' in out['refused']
+
+
+# ---------------------------------------------------------------------------------- the fab's rules
+def test_holes_too_close_for_the_fab_are_errors_and_not_kicads_warnings(tmp_path):
+    """Mutation: pad holes and via holes closer than the fab drills them, on a board whose own rules allow it."""
+    pcb = tmp_path / 'board.kicad_pcb'
+    job('close_holes', tmp_path)
+    assert 'error:hole_to_hole' not in kicad.drc(pcb, parity=False)['by_type']
+    job('close_holes', tmp_path, dru=fabs.custom_rules(fabs.load('jlcpcb')))
+    report = kicad.drc_report(pcb, parity=False)
+    found = [v['description'] for v in report['violations'] if v['type'] == 'hole_to_hole' and v['severity'] == 'error']
+    assert len(found) == 2 and any('pad hole to pad hole' in d for d in found) and any('JLCPCB: hole to hole' in d for d in found)
+    rings = [v['description'] for v in report['violations'] if v['type'] == 'annular_width' and v['severity'] == 'error']
+    assert len(rings) == 2 and all('ring of a plated pad' in d and '0.1750 mm' in d for d in rings)       # J3's two pads
+    # a fab file of the board's own can say that this ring is accepted
+    job('close_holes', tmp_path, dru=fabs.custom_rules({**fabs.load('jlcpcb'), 'pads': {'ring': 0.175}}))
+    assert 'error:annular_width' not in kicad.drc(pcb, parity=False)['by_type']

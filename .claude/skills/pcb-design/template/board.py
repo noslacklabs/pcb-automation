@@ -29,11 +29,10 @@ def design():
     return d.validate()
 
 
-# JLCPCB two-layer rules; net classes are (track, clearance, via diameter, via drill) in mm
+# the design rules are the fab's (fabs.py); net classes are (track, clearance, via diameter, via drill) in mm
+FAB = 'jlcpcb'                       # or 'pcbway', 'oshpark', or a JSON file next to this one
 SETUP = {
     'layers': 2,
-    'rules': {'min_track': 0.127, 'min_clearance': 0.127, 'min_via': 0.45, 'min_drill': 0.2, 'copper_edge': 0.3,
-              'hole_to_hole': 0.25, 'hole_clearance': 0.2},
     'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3), 'Power': (0.3, 0.15, 0.8, 0.4)},
     'class_nets': {'GND': 'Power', '+5V': 'Power'},
     'title': {'title': 'Header-powered LED', 'rev': '1', 'comments': ['Generated from board.py']},

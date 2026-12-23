@@ -1,6 +1,6 @@
 """Interference stage: the board STEP inside the enclosure's CAD model, judged by the CAD kernel.
 
-    report = interference.check(step, pos, cpl, 'examples/usb_led/enclosure.py:model', outline_box=[...])
+    report = interference.check(step, pos, 'examples/usb_led/enclosure.py:model', outline_box=[...])
 
 The board STEP and the placement files come from the fab stage, in the enclosure frame (the drill
 origin is the enclosure corner). The board's CAD model is a function, `model(board, **params)`, that
@@ -40,9 +40,10 @@ PLACE = 0.1                 # mm between the board body's box and the outline's 
 class BoardModel:
     """The board STEP as solids: `pcb`, the board body, and `parts`, {reference: shape}. Bottom face at z = 0."""
 
-    def __init__(self, step, pos, cpl=None):
+    def __init__(self, step, pos, assembled=None):
         from build123d import Compound, import_step
-        self.step, self.pos, self.cpl = Path(step), Path(pos), Path(cpl) if cpl else None
+        self.step, self.pos = Path(step), Path(pos)
+        self._assembled = None if assembled is None else set(assembled)
         self.rows = list(csv.DictReader(self.pos.open(encoding='utf-8')))
         self.pcb, self.parts, self.unmatched = None, {}, []
         found, bodies = {}, []
@@ -76,10 +77,8 @@ class BoardModel:
         return near[0] if near else None
 
     def assembled(self):
-        """References the fab fits (the CPL's), or every part when there is no CPL."""
-        if not self.cpl:
-            return set(self.values)
-        return {r['Designator'] for r in csv.DictReader(self.cpl.open(encoding='utf-8'))}
+        """The references that are fitted (the fab stage's list), or every part when there is no list."""
+        return set(self.values) if self._assembled is None else set(self._assembled)
 
     def items(self, z=0.0, board_label='Main PCB'):
         """The board and its parts as (label, shape), moved up by `z`. A part's label is 'ref value'."""
@@ -123,10 +122,10 @@ def overlaps(items, allowed=(), min_volume=MIN_VOLUME):
     return hits
 
 
-def _check(step, pos, model, cpl=None, outline_box=None, no_model=(), params=None, min_volume=MIN_VOLUME):
+def _check(step, pos, model, assembled=None, outline_box=None, no_model=(), params=None, min_volume=MIN_VOLUME):
     """Worker job (CAD Python): load the board, run the board's model, judge. See the module's description."""
     t0 = time.time()
-    board = BoardModel(step, pos, cpl)
+    board = BoardModel(step, pos, assembled)
     out = {'step': str(step), 'model': model, 'parts_with_body': len(board.parts), 'unmatched_bodies': board.unmatched}
     problems = []
     if board.pcb is None:
@@ -156,8 +155,8 @@ def _check(step, pos, model, cpl=None, outline_box=None, no_model=(), params=Non
     return out
 
 
-def check(step, pos, model, cpl=None, outline_box=None, no_model=(), params=None, log=None, timeout=1800):
+def check(step, pos, model, assembled=None, outline_box=None, no_model=(), params=None, log=None, timeout=1800):
     """The interference gate, run in the CAD Python. Returns the report; 'ok' is the gate."""
     return worker.call('pcb_automation.interference:_check', python=config.cad_python(), step=str(step), pos=str(pos),
-                       cpl=str(cpl) if cpl else None, model=model, outline_box=outline_box, no_model=list(no_model),
+                       assembled=assembled, model=model, outline_box=outline_box, no_model=list(no_model),
                        params=params, log=log, timeout=timeout)

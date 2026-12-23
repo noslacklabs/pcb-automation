@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, config, copper, freerouting, kicad, parity, pipeline
+from . import __version__, config, copper, fabs, freerouting, kicad, parity, pipeline
 
 
 def doctor():
@@ -45,9 +45,9 @@ def doctor():
     return 0 if ok else 1
 
 
-def build(script, stages=None, engine=None, out=None, redraw=True):
+def build(script, stages=None, engine=None, out=None, redraw=True, fab=None):
     """Exit code 0 when every stage passed its gate."""
-    report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw)
+    report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw, fab=fab)
     print(pipeline.summary(report))
     print(f"report: {Path(report['project']) / pipeline.SUMMARY}")
     return 0 if report['ok'] else 1
@@ -132,6 +132,7 @@ def main(argv=None):
     p.add_argument('--engine', help="routing engine(s): copper, freerouting, freerouting+copper (default: the board's ROUTE)")
     p.add_argument('--out', help='parent folder of the project (default: the scratch folder)')
     p.add_argument('--no-redraw', action='store_true', help="skip Copper's schematic redraw")
+    p.add_argument('--fab', help=f"the board house: {', '.join(fabs.names())} or a JSON file next to the script (default: the board's FAB)")
     p = commands.add_parser('part', help="a symbol's pin numbers and names from KiCad's library, against a footprint")
     p.add_argument('lib_id', help='Library:Symbol, e.g. Regulator_Linear:AP2112K-3.3')
     p.add_argument('--footprint', help='Library:Footprint whose pads the pins must have')
@@ -153,7 +154,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'build':
-            return build(args.script, args.stage, args.engine, args.out, not args.no_redraw)
+            return build(args.script, args.stage, args.engine, args.out, not args.no_redraw, args.fab)
         if args.command == 'part':
             return part(args.lib_id, args.footprint)
         if args.command == 'parts':
@@ -165,7 +166,7 @@ def main(argv=None):
         if args.command == 'drc':
             return check_drc(args.board, not args.no_parity)
         return doctor()
-    except (config.ConfigError, kicad.KiCadError, pipeline.PipelineError) as error:
+    except (config.ConfigError, kicad.KiCadError, pipeline.PipelineError, fabs.FabError) as error:
         print(error)
         return 2
 

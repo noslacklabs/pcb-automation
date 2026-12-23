@@ -54,9 +54,10 @@ def test_the_fab_pack_is_in_the_enclosure_frame_and_leaves_out_the_hand_soldered
     cpl = {r['Designator']: r for r in csv.DictReader((out / 'fab' / 'usb_led-cpl.csv').open(encoding='utf-8'))}
     assert (cpl['J1']['Mid X'], cpl['J1']['Mid Y'], cpl['D1']['Mid X'], cpl['D1']['Mid Y']) == \
         ('19.0000mm', '5.7000mm', '13.0000mm', '40.5000mm')                # constraints.json, not page coordinates
-    bom = fab.parse_bom((out / 'fab' / 'usb_led-bom.csv').read_text(encoding='utf-8'))
-    refs = sorted(r for line in bom for r in line['refs'])
-    assert 'J2' not in refs and 'J2' not in cpl and len(refs) == 17 and all(line['lcsc'] for line in bom)
+    bom = list(csv.DictReader((out / 'fab' / 'usb_led-bom.csv').open(encoding='utf-8')))
+    refs = sorted(r for line in bom for r in line['Designator'].split(','))
+    assert 'J2' not in refs and 'J2' not in cpl and len(refs) == 17 and all(line['LCSC Part #'] for line in bom)
+    assert sorted(f['corrected']) == ['U1', 'U2']                          # turned by Copper's JLCPCB table
     every = fab.parse_pos((out / 'fab' / 'usb_led-pos.csv').read_text(encoding='utf-8'))
     assert 'J2' in {r['ref'] for r in every}                               # DNP, but still on the board and in the STEP
     assert f['no_model'] == ['J1']                                         # KiCad 10 has no model for the receptacle
@@ -74,7 +75,7 @@ ENCLOSURE = f'{ROOT / "examples" / "usb_led" / "enclosure.py"}:model'
 
 def _interference(out, **changes):
     f = json.loads((out / 'pipeline.json').read_text(encoding='utf-8'))['stages']['fab']
-    args = {'step': f['files']['step'], 'pos': f['files']['pos'], 'model': ENCLOSURE, 'cpl': f['files']['cpl'],
+    args = {'step': f['files']['step'], 'pos': f['files']['pos'], 'model': ENCLOSURE, 'assembled': f['assembled'],
             'outline_box': f['outline_box'], 'no_model': f['no_model']}
     args.update(changes)
     return interference.check(**args)

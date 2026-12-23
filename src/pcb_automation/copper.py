@@ -151,6 +151,38 @@ def lcsc(code):
             'description': r.get('description') or '', 'snapshot': basic.snapshot_date()}
 
 
+def fab_profile(name):
+    """Copper's profile of a board house, as a dict (fabs.py reads the file formats out of it)."""
+    prepare()
+    from copper_kicad.mcp.registry import ToolError
+    from copper_kicad.review import fab_profiles
+    try:
+        return fab_profiles.load(name)
+    except ToolError as error:
+        _raise(error)
+
+
+def fab_rotations(name, placed):
+    """Placement rows with the fab's per-package corrections, from the rotation table of Copper's profile `name`.
+
+    `placed` is [{'ref', 'lib', 'package', 'x', 'y', 'rot', 'side', 'fields'}] in the drill-origin frame (mm, Y up),
+    `rot` KiCad's. Returns the rows with `x`, `y` and `rot` as the fab counts them, and `corrected`: the table's
+    rule or the part's own field (Copper's `JLC Rotation Offset` for JLCPCB), or None.
+    """
+    prepare()
+    from copper_kicad.review import fab as review
+    from copper_kicad.review import fab_profiles
+    profile = fab_profiles.load(name)
+    rules = review.load_rotation_rules(None, profile)
+    out = []
+    for r in placed:
+        got = review.placement_row({'name': r['package'], 'lib': r.get('lib', ''), 'fields': r.get('fields') or {},
+                                    'rotation': r['rot'], 'layer': 'bottom' if r['side'] == 'bottom' else 'top',
+                                    'pos': (r['x'], -r['y'])}, rules, profile=profile)      # Copper's page has Y down
+        out.append({**r, 'x': got['x'], 'y': got['y'], 'rot': got['rotation'], 'corrected': got['correction_source']})
+    return out
+
+
 def apply(project_dir, ops, sheet=None, dry_run=False):
     """Apply one batch of ops to a sheet of the project. The batch is atomic: on a refusal nothing is written."""
     prepare()

@@ -22,7 +22,7 @@ from . import geometry
 from .board import add_track, add_via, box_mm, copper_items, copper_layers, is_via, plane_layers, xy_mm
 
 MM = pcbnew.FromMM
-VIAS = ((0.6, 0.3), (0.45, 0.2))        # standard via, then the smallest the usual board rules allow
+VIAS = ((0.6, 0.3), (0.45, 0.2))        # (diameter, hole): the standard via, then the smallest; a fab gives its own
 
 
 def _point(x, y):
@@ -244,7 +244,7 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
 
 
 # ---------------------------------------------------------------------- closing gaps
-def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0):
+def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
     """Join the pairs a router left open, where the new copper clears every other net.
 
     `unrouted` is the `unconnected_items` list of KiCad's DRC report. Each end is a pad centre, a
@@ -253,9 +253,10 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0):
     track on another layer to the other end (or to a via beside it); a top-layer track from a
     stranded pad to any other copper of its net within 6 mm. A pad that its net's pour does not reach
     (KiCad reports the pour as the other end) gets a via beside it into the same net's copper on
-    another layer, or else a top-layer track to other copper of its net.
+    another layer, or else a top-layer track to other copper of its net. `vias` are the sizes to try, in order.
     Returns (closed, [what is still open]).
     """
+    holes = {float(d): hole for d, hole in vias}
     layers = {str(b.GetLayerName(layer)): layer for layer in signal_layers(b)}
     every = set(layers.values())
     top = pcbnew.F_Cu
@@ -326,7 +327,7 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0):
         """
         found = [(h, 0) for h, code in sorted(through, key=lambda t: dist(t[0], p))
                  if code == net and 0.3 < dist(h, p) <= 2.0 and clear(top, net, p, h)][:limit]
-        for vd, _ in VIAS:
+        for vd, _ in vias:
             cands = [(p[0] + r * math.cos(2 * math.pi * k / 16), p[1] + r * math.sin(2 * math.pi * k / 16))
                      for k in range(16) for r in (0.6, 0.8, 1.0, 1.3, 1.6, 2.0)]
             cands.sort(key=lambda v: dist(v, toward) + dist(v, p))
@@ -346,7 +347,7 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0):
         items[layer].append((net.GetNetCode(), 'seg', (a, c), width / 2))
 
     def via(net, v, vd):
-        add_via(b, net, v, vd, dict(VIAS)[vd])
+        add_via(b, net, v, vd, holes[vd])
         through.append((v, net.GetNetCode()))
         for layer in items:
             items[layer].append((net.GetNetCode(), 'pt', v, vd / 2))

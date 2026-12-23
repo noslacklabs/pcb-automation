@@ -1,11 +1,13 @@
 """The fab pack's own checks, on plain data. The pack of the real example board is tested in test_example_board.py."""
 
-from pcb_automation import fab
+import pytest
 
-BOM = '''"Comment","Designator","Footprint","LCSC Part #","Quantity"
-"1uF","C1,C2","Capacitor_SMD:C_0603_1608Metric","C15849","2"
-"USB-C","J1","Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","C165948","1"
-"1.0uH","L1","Inductor_SMD:L_1210","","1"
+from pcb_automation import fab, fabs
+
+BOM = '''"Value","Reference","Footprint","LCSC","MPN","Manufacturer","${QUANTITY}"
+"1uF","C1,C2","Capacitor_SMD:C_0603_1608Metric","C15849","","","2"
+"USB-C","J1","Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","C165948","TYPE-C-31-M-12","HRO","1"
+"1.0uH","L1","Inductor_SMD:L_1210","","","","1"
 '''
 POS = '''Ref,Val,Package,PosX,PosY,Rot,Side
 "C1","1uF","C_0603_1608Metric",6.049999,15.362500,90.000000,top
@@ -13,6 +15,11 @@ POS = '''Ref,Val,Package,PosX,PosY,Rot,Side
 "J1","USB-C","USB_C_Receptacle_HRO_TYPE-C-31-M-12",19.000000,5.700000,0.000000,top
 "L1","1.0uH","L_1210",10.0,10.0,180.000000,bottom
 '''
+# what fabs.formats gives for the two fabs that assemble, without asking Copper
+JLC = {'part_field': 'LCSC', 'bom': fabs.load('jlcpcb')['bom'],
+       'placement': {**fabs.load('jlcpcb')['placement'], 'layer_names': {'top': 'Top', 'bottom': 'Bottom'}}}
+WAY = {'part_field': 'MPN', 'bom': [['Item #', '{item}'], ['Designator', '{refs}'], ['Mfg Part #', '{mpn}'], ['Type', '{mount}'],
+                                    ['Notes', '{supplier_notes}']]}
 LAYERS = ['F.Cu', 'B.Cu', 'Edge.Cuts']
 WRITTEN = {'F.Cu': True, 'B.Cu': True, 'Edge.Cuts': True, 'PTH': True, 'NPTH': True}
 BOX = [2.45, 2.45, 35.55, 43.55]
@@ -27,21 +34,21 @@ def pack(**changes):
 
 def test_kicads_bom_and_placement_file_are_read():
     bom, pos = fab.parse_bom(BOM), fab.parse_pos(POS)
-    assert bom[0] == {'comment': '1uF', 'refs': ['C1', 'C2'], 'footprint': 'Capacitor_SMD:C_0603_1608Metric',
-                      'lcsc': 'C15849', 'qty': 2}
+    assert bom[0] == {'value': '1uF', 'refs': ['C1', 'C2'], 'footprint': 'Capacitor_SMD:C_0603_1608Metric',
+                      'lcsc': 'C15849', 'mpn': '', 'manufacturer': '', 'qty': 2}
     assert bom[2]['lcsc'] == '' and [p['ref'] for p in pos] == ['C1', 'C2', 'J1', 'L1']
     assert pos[2]['x'] == 19.0 and pos[2]['y'] == 5.7 and pos[3]['side'] == 'bottom'
 
 
 def test_the_cpl_has_jlcpcbs_columns_and_rotations_from_0_to_360():
-    lines = fab.jlc_cpl(fab.parse_pos(POS)).splitlines()
+    lines = fab.cpl_table(fab.parse_pos(POS), JLC).splitlines()
     assert lines[0] == 'Designator,Mid X,Mid Y,Layer,Rotation'
     assert lines[2] == 'C2,6.0500mm,19.1375mm,Top,270' and lines[4] == 'L1,10.0000mm,10.0000mm,Bottom,180'
 
 
 def test_a_complete_pack_passes():
     result = pack()
-    assert result['ok'] and result['problems'] == [] and result['without_lcsc'] == ['L1']
+    assert result['ok'] and result['problems'] == [] and result['without_number'] == ['L1']
 
 
 def test_the_references_without_a_model_are_read_from_kicads_step_export():
@@ -80,7 +87,33 @@ def test_a_board_that_is_off_as_a_whole_fails_against_the_constraints_outline():
 
 def test_a_bom_line_without_an_lcsc_number_fails_unless_the_part_is_consigned():
     result = pack(consigned=[])
-    assert not result['ok'] and result['problems'] == ['BOM lines without an LCSC number: L1']
+    assert not result['ok'] and result['problems'] == ['BOM lines without a number (LCSC number): L1']
+
+
+def test_the_bom_has_the_fabs_columns():
+    bom = fab.parse_bom(BOM)
+    assert fab.bom_table(bom, JLC).splitlines()[:2] == [
+        '"Comment","Designator","Footprint","LCSC Part #","Quantity"', '"1uF","C1,C2","Capacitor_SMD:C_0603_1608Metric","C15849","2"']
+    parts = {'C1': {'mount': 'SMD'}, 'C2': {'mount': 'SMD'}, 'J1': {'mount': 'THT'}, 'L1': {'mount': ''}}
+    assert fab.bom_table(bom, WAY, parts, consigned=['L1']).splitlines()[1:] == [
+        '"1","C1,C2","","Surface mount",""', '"2","J1","TYPE-C-31-M-12","Thru-hole",""', '"3","L1","","","supplied by the customer"']
+    with pytest.raises(fab.FabError, match='price'):
+        fab.bom_table(bom, {**WAY, 'bom': [['Price', '{price}']]})
+
+
+def test_a_fab_that_orders_by_manufacturer_number_needs_that_number():
+    """Mutation: a BOM that is complete for JLCPCB and not for PCBWay."""
+    result = pack(field='MPN', label='MPN')
+    assert not result['ok'] and result['problems'] == ['BOM lines without a number (MPN): C1, C2']
+
+
+def test_through_hole_parts_may_be_in_the_bom_only_when_the_fab_wants_it_so():
+    smd = [r for r in fab.parse_pos(POS) if r['ref'] != 'J1']
+    assert not pack(cpl=smd)['ok'] and pack(cpl=smd, unlisted=['J1'])['ok']
+
+
+def test_a_bare_board_needs_no_bom():
+    assert pack(bom=None, consigned=[])['ok']
 
 
 def test_no_step_fails():

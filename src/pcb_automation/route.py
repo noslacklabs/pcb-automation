@@ -99,11 +99,13 @@ def _engine_freerouting(pcb, work, passes=30, ground='GND', reuse=False):
     return {**ran, 'passes': passes, 'reused': bool(reuse), 'session': str(ses), 'removed_from_copper_areas': len(in_areas)}
 
 
-def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, silk=True, rounds=3):
-    """Worker job: the clean-up after any engine. See the module's description."""
+def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, silk=True, rounds=3, sizes=None):
+    """Worker job: the clean-up after any engine. See the module's description. `sizes`: layout.fab_sizes."""
     import pcbnew
     from . import cleanup
     b = pcbnew.LoadBoard(str(pcb))
+    vias = [tuple(v) for v in (sizes or {}).get('vias') or cleanup.VIAS]
+    text = (sizes or {}).get('silk') or (0.8, 0.15)
     keep = cleanup.prune_hand_laid(b, hand_laid)        # removed items stay referenced until the end (SWIG)
     out = {'removed_from_hand_laid_nets': len(keep)}
     _say('finish:', len(keep), 'router items removed from the hand-laid nets')
@@ -139,7 +141,7 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
         if not unrouted:
             out['left_open'] = []
             break
-        closed, left = cleanup.close_gaps(b, unrouted, gap_width, gap_clearance)
+        closed, left = cleanup.close_gaps(b, unrouted, gap_width, gap_clearance, vias=vias)
         out['gaps_closed'] += closed
         out['left_open'] = left
         cleanup.fill(b)
@@ -153,7 +155,7 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
         if not closed and not stitched:
             break
     if silk:
-        out['silk_refs_moved'], out['silk_refs_kept_on_fab'] = cleanup.silk_refs(b)
+        out['silk_refs_moved'], out['silk_refs_kept_on_fab'] = cleanup.silk_refs(b, *text)
     b.BuildConnectivity()
     pcbnew.SaveBoard(str(pcb), b)
     _say('finish done')
@@ -231,7 +233,8 @@ def route(pcb, engine='copper', *, hand_laid=None, ground=None, budget=None, pla
             report['router'].append({**ran, 'engine': e, 'open_after': open_now, 'wall_seconds': round(time.time() - t1, 1)})
         report['router_seconds'] = round(time.time() - t0, 1)
         report['finish'] = worker.call('pcb_automation.route:_finish', pcb=str(pcb), hand_laid=hand_laid, ground=ground,
-                                       gap_width=gap_track[0], gap_clearance=gap_track[1], silk=silk, log=log, timeout=1800)
+                                       gap_width=gap_track[0], gap_clearance=gap_track[1], silk=silk, sizes=layout.fab_sizes(pcb),
+                                       log=log, timeout=1800)
     except worker.WorkerError as error:
         report.update({'error': str(error), 'ok': False, 'seconds': round(time.time() - t0, 1)})
         return report

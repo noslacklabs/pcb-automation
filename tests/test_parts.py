@@ -81,3 +81,10 @@ def test_a_consigned_part_needs_no_number_either():
 def test_without_a_table_nothing_is_verified():
     result = parts.check(board())
     assert result['verified'] == [] and result['unknown'] == ['R1', 'C1', 'U1', 'U2'] and result['ok']
+
+
+def test_a_fab_that_orders_by_manufacturer_number_needs_it_and_the_table_helps():
+    result = parts.check(board(), TABLE.get, field='MPN', label='MPN')
+    assert not result['ok'] and 'R1' in result['missing'] and result['hints']['R1'] == 'C1 is 0603WAF5101T5E'
+    bare = parts.check(board(), TABLE.get, field=None)
+    assert bare['ok'] and bare['checked'] is False

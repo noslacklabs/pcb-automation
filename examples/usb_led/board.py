@@ -104,11 +104,10 @@ def design():
 
 
 # ---------------------------------------------------------------------------------- board
-# JLCPCB two-layer rules; 0.2 mm signals, 0.3 mm supplies (wider does not enter the receptacle's pads)
+# the design rules are the fab's (fabs.py); 0.2 mm signals, 0.3 mm supplies (wider does not enter the receptacle's pads)
+FAB = 'jlcpcb'
 SETUP = {
     'layers': 2,
-    'rules': {'min_track': 0.127, 'min_clearance': 0.127, 'min_via': 0.45, 'min_drill': 0.2, 'copper_edge': 0.3,
-              'hole_to_hole': 0.25, 'hole_clearance': 0.2},
     'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3), 'Power': (0.3, 0.15, 0.8, 0.4)},
     'class_nets': {'GND': 'Power', 'VBUS': 'Power', '+3V3': 'Power'},
     'title': {'title': 'USB-C powered STM32F042 with three status LEDs', 'rev': '1',

@@ -78,12 +78,13 @@ class Board:
 
     # ------------------------------------------------------------------ creation
     @classmethod
-    def new(cls, path, parts, frame=None, ref_on_fab=None):
+    def new(cls, path, parts, frame=None, ref_on_fab=None, silk=(0.8, 0.15)):
         """A new board at `path` with one footprint per part of the netlist, all at the origin.
 
         Every footprint is linked to its symbol (path, sheet, fields) and every pad carries its net,
         so KiCad's schematic-parity check works on the result. `ref_on_fab(lib, name)` says which
-        footprints keep their reference off the silkscreen (dense areas).
+        footprints keep their reference off the silkscreen (dense areas); `silk` is the (height, line width) of the
+        references that stay on it.
         """
         path = Path(path)
         if path.exists():
@@ -121,8 +122,8 @@ class Board:
             if ref_on_fab and ref_on_fab(lib, name):
                 fp.Reference().SetLayer(pcbnew.F_Fab)
             else:
-                fp.Reference().SetTextSize(pcbnew.VECTOR2I(MM(0.8), MM(0.8)))
-                fp.Reference().SetTextThickness(MM(0.15))          # JLCPCB's minimum silk line width
+                fp.Reference().SetTextSize(pcbnew.VECTOR2I(MM(silk[0]), MM(silk[0])))
+                fp.Reference().SetTextThickness(MM(silk[1]))
             self.b.Add(fp)
             self.fp[ref] = fp
         return self

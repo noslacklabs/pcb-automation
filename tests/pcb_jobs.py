@@ -112,6 +112,23 @@ def fixed_side(pcb):
     return {'kept': kept, 'refused': None}
 
 
+def close_holes(pcb, dru=None):
+    """Holes too close for JLCPCB: two pins 1.3 mm apart (0.3 mm between 1 mm holes) and two vias of one net 0.45 mm
+    apart (0.15 mm between 0.3 mm holes), under board rules that allow 0.1 mm. And KiCad's own 1.27 mm header, whose
+    pads have a ring of 0.175 mm."""
+    pin = 'Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical'
+    fine = 'Connector_PinHeader_1.27mm:PinHeader_1x02_P1.27mm_Vertical'
+    board = _board(pcb, {'J1': part(pin, {1: 'A'}), 'J2': part(pin, {1: 'A'}), 'J3': part(fine, {1: 'A', 2: 'B'})})
+    board.setup(rules={'hole_to_hole': 0.1})
+    board.put('J3', 30.0, 30.0)
+    board.put('J1', 10.0, 10.0, at='origin')
+    board.put('J2', 11.3, 10.0, at='origin')
+    from pcb_automation.board import add_via
+    for x in (20.0, 20.45):
+        add_via(board.b, board.net('A'), xy_mm(board.frame.P(x, 20.0)), 0.6, 0.3)
+    board.save(dru)
+
+
 def mech_apply(pcb, constraints):
     """Apply a constraints dict to a board with a USB-C receptacle J1 and a resistor R1."""
     c = mech.validate(constraints)

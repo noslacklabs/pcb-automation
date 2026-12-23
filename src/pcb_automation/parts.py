@@ -1,4 +1,7 @@
-"""Parts: every part the fab fits from its stock carries an LCSC number, and the number is checked against a parts table.
+"""Parts: every part the fab fits carries the number the fab orders by, and LCSC numbers are checked against a table.
+
+Which number that is comes from the fab (fabs.formats): the `LCSC` field for JLCPCB, the `MPN` field (manufacturer part
+number) for PCBWay, none for a fab that only makes bare boards.
 
 The table is whatever `lookup` reads; the schematic stage passes Copper's bundled JLCPCB snapshot
 (copper.lcsc), which works offline. A number the table does not hold is reported as `unknown`: it
@@ -49,22 +52,30 @@ def problems(part, record):
     return found
 
 
-def check(design, lookup=None):
-    """Check the LCSC numbers of a design. `lookup(number)` returns a record or None; without it nothing is verified.
+def check(design, lookup=None, field='LCSC', label='LCSC number'):
+    """Check the part numbers of a design. `lookup(number)` returns a record or None; without it nothing is verified.
+
+    `field` is the part field the fab orders by (None: it fits no parts, nothing is checked). A part with an LCSC
+    number is compared with the table whatever the field is; `hints` says what the table knows of a missing number.
 
     A record is {'lcsc', 'mpn', 'package', 'class', 'value'} with `value` in ohm, farad or henry
     (None for other parts). 'ok' is the gate: no assembled part without a number, and no mismatch.
     """
     out = {'parts': len(design.parts), 'verified': [], 'unknown': [], 'missing': [], 'mismatches': [],
-           'not_assembled': sorted(design.unassembled), 'consigned': sorted(design.consigned), 'classes': {}}
+           'not_assembled': sorted(design.unassembled), 'consigned': sorted(design.consigned), 'classes': {},
+           'field': field, 'label': label, 'hints': {}}
+    if field is None:
+        return {**out, 'ok': True, 'checked': False}
     for part in design.parts.values():
         if part.ref in design.unassembled or part.ref in design.consigned:
             continue
         number = part.fields.get('LCSC')
-        if not number:
+        record = lookup(number) if lookup and number else None
+        if not part.fields.get(field):
             out['missing'].append(part.ref)
+            if record and field == 'MPN' and record.get('mpn'):
+                out['hints'][part.ref] = f'{number} is {record["mpn"]}'
             continue
-        record = lookup(number) if lookup else None
         if record is None:
             out['unknown'].append(part.ref)
             continue

@@ -85,7 +85,7 @@ def test_the_redraw_wrote_both_sheets_and_kept_the_netlist(built, plain):
 
 def test_the_parts_are_checked_against_coppers_table(built):
     _, report = built
-    lcsc = report['lcsc']
+    lcsc = report['part_numbers']
     assert lcsc['ok'] and lcsc['missing'] == [] and lcsc['mismatches'] == [] and lcsc['not_assembled'] == ['J2']
     assert lcsc['unknown'] == ['U1', 'U2']                  # the two ICs are not in the bundled table
     assert len(lcsc['verified']) == 15 and lcsc['classes'] == {'Basic': 14, 'Extended': 1}

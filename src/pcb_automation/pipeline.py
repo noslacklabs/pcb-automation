@@ -23,6 +23,7 @@ name in lower case, called without arguments):
     check_schematic(design, report)   an extra schematic gate: returns {'ok': ...}     optional
     CONSTRAINTS               the constraints file (a path next to the script) or dict  layout
     layout(board)             places the parts and lays the recipes (layout.py)        layout
+    FAB                       the board house: a name of fabs.py or a JSON file         optional
     SETUP, DRU, FAB_REFS      Board.setup arguments, custom rules, refs kept off silk  optional
     ROUTE                     route.route arguments, plus 'attempts'                   optional
     MODEL                     'file.py:function', the CAD model (interference.py)      optional
@@ -37,7 +38,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, config, fabs
 
 STAGES = ('schematic', 'layout', 'route', 'fab', 'interference')
 REPORT, SUMMARY = 'pipeline.json', 'report.md'
@@ -74,12 +75,13 @@ def _get(module, name, default=None):
 class Board:
     """A board script and where its build goes."""
 
-    def __init__(self, script, out=None):
+    def __init__(self, script, out=None, fab=None):
         self.script = Path(script).resolve()
         self.m = load(self.script)
         if not callable(getattr(self.m, 'design', None)):
             raise PipelineError(f'{self.script.name} defines no design()')
         self._design = None
+        self.fab = fabs.load(fab or _get(self.m, 'fab'), self.script.parent, (_get(self.m, 'setup') or {}).get('layers', 2))
         self.parent = Path(out).resolve() if out else config.scratch_dir() / _get(self.m, 'output', 'builds')
 
     @property
@@ -130,7 +132,10 @@ class Board:
 # ---------------------------------------------------------------------------------- stages
 def _schematic(b, done, redraw=True, **_):
     from . import schematic
-    report = schematic.build(b.design, b.parent, redraw=redraw, files=[Path(f) for f in _get(b.m, 'files', [])])
+    formats = fabs.formats(b.fab)
+    report = schematic.build(b.design, b.parent, redraw=redraw, files=[Path(f) for f in _get(b.m, 'files', [])],
+                             part_field=formats['part_field'] if formats['assembles'] else None,
+                             part_label=formats['part_label'])
     extra = getattr(b.m, 'check_schematic', None)
     if extra:
         report['extra'] = extra(b.design, report)
@@ -143,7 +148,8 @@ def _layout(b, done, **_):
     if not getattr(b.m, 'layout', None):
         raise PipelineError(f'{b.script.name} defines no layout(board)')
     return layout.build(b.sch, b.constraints(), script=f'{b.script}:layout', setup=_get(b.m, 'setup'),
-                        dru=_get(b.m, 'dru'), fab_refs=_get(b.m, 'fab_refs', ()), log=b.project / 'layout.log')
+                        dru=_get(b.m, 'dru'), fab_refs=_get(b.m, 'fab_refs', ()), fab=b.fab,
+                        log=b.project / 'layout.log')
 
 
 def _route(b, done, engine=None, **_):
@@ -168,7 +174,7 @@ def _route(b, done, engine=None, **_):
 
 def _fab(b, done, **_):
     from . import fab
-    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box())
+    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), house=b.fab)
 
 
 def _interference(b, done, **_):
@@ -179,7 +185,7 @@ def _interference(b, done, **_):
     f = done.get('fab')
     if not f or not f.get('files', {}).get('step'):
         raise PipelineError('the interference stage needs the fab stage (board STEP and placement files)')
-    report = interference.check(f['files']['step'], f['files']['pos'], model, cpl=f['files']['cpl'],
+    report = interference.check(f['files']['step'], f['files']['pos'], model, assembled=f.get('assembled'),
                                 outline_box=b.outline_box(), no_model=f.get('no_model', []),
                                 log=b.project / 'interference.log')
     report['checked'] = True
@@ -205,14 +211,14 @@ def _versions():
     return out
 
 
-def run(script, out=None, stages=None, engine=None, redraw=True, write=True):
+def run(script, out=None, stages=None, engine=None, redraw=True, write=True, fab=None):
     """Run the stages of a board script in order and stop at the first failed gate. Returns the report.
 
     `stages`: a list of stage names, default all of them. A stage that is not the first one starts
     from the project folder the earlier stages left. `engine` overrides ROUTE's engine
-    ('copper', 'freerouting', 'freerouting+copper').
+    ('copper', 'freerouting', 'freerouting+copper'); `fab` the script's FAB.
     """
-    b = Board(script, out)
+    b = Board(script, out, fab)
     stages = list(stages or STAGES)
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
@@ -221,9 +227,13 @@ def run(script, out=None, stages=None, engine=None, redraw=True, write=True):
     earlier = {}
     if stages[0] != STAGES[0] and (b.project / REPORT).is_file():     # only what comes before: the rest is redone
         before = STAGES[:STAGES.index(stages[0])]
-        earlier = {k: v for k, v in json.loads((b.project / REPORT).read_text(encoding='utf-8')).get('stages', {}).items()
-                   if k in before}
-    report = {'board': b.name, 'script': str(b.script), 'project': str(b.project), 'started': time.strftime('%Y-%m-%d %H:%M'),
+        last = json.loads((b.project / REPORT).read_text(encoding='utf-8'))
+        if last.get('fab', b.fab['name']) != b.fab['name']:
+            raise PipelineError(f"the earlier stages were built for {last['fab']}, not for {b.fab['name']}: "
+                                'start again from the first stage')
+        earlier = {k: v for k, v in last.get('stages', {}).items() if k in before}
+    report = {'board': b.name, 'script': str(b.script), 'project': str(b.project),
+              'fab': b.fab['name'], 'fab_label': b.fab['label'], 'fab_checked': b.fab.get('checked'), 'started': time.strftime('%Y-%m-%d %H:%M'),
               'versions': _versions(), 'stages': dict(earlier), 'ran': [], 'stopped_at': None}
     t0 = time.time()
     for stage in stages:
@@ -258,10 +268,12 @@ def _line(stage, r):
     if 'error' in r and len(r) <= 3:
         return r['error']
     if stage == 'schematic':
-        erc, par, lcsc = r.get('erc', {}), r.get('parity', {}), r.get('lcsc', {})
+        erc, par, nums = r.get('erc', {}), r.get('parity', {}), r.get('part_numbers', {})
         text = (f"{r.get('parts')} parts, {r.get('nets')} nets; ERC {erc.get('errors')} errors, {erc.get('warnings')} warnings; "
-                f"parity {par.get('differences')} differences; LCSC {len(lcsc.get('verified', []))} verified, "
-                f"{len(lcsc.get('missing', []))} missing, {len(lcsc.get('mismatches', []))} mismatches")
+                f"parity {par.get('differences')} differences; "
+                + (f"{nums.get('field')} {len(nums.get('verified', []))} verified, {len(nums.get('unknown', []))} not in the table, "
+                   f"{len(nums.get('missing', []))} missing, {len(nums.get('mismatches', []))} mismatches"
+                   if nums.get('field') else 'bare board, no part numbers'))
         if r.get('tidy'):
             kept = sum(t['netlist_identical'] for t in r['tidy'])
             text += f"; redraw {kept}/{len(r['tidy'])} sheets with the netlist unchanged"
@@ -282,7 +294,7 @@ def _line(stage, r):
         return text + (f"; {r['error']}" if r.get('error') else '')
     if stage == 'fab':
         return (f"{r.get('gerber_files')} gerber and drill files, {r.get('bom_lines')} BOM lines, {r.get('placed')} placed parts, "
-                f"{len(r.get('without_lcsc', []))} without LCSC (consigned), {len(r.get('no_model', []))} without a 3D model")
+                f"{len(r.get('without_number', []))} without a part number (consigned), {len(r.get('no_model', []))} without a 3D model")
     if stage == 'interference':
         if not r.get('checked'):
             return 'not checked: ' + r.get('reason', '')
@@ -299,10 +311,12 @@ def _problems(stage, r):
         if r.get('erc', {}).get('errors'):
             found.append(f"ERC: {r['erc']['by_type']}")
         found += [f"parity: {line}" for line in (r.get('parity', {}).get('lines') or [])[:10]]
-        lcsc = r.get('lcsc', {})
-        if lcsc.get('missing'):
-            found.append('no LCSC number: ' + ', '.join(lcsc['missing']))
-        found += [f"{m['ref']}: {'; '.join(m['problems'])}" for m in lcsc.get('mismatches', [])]
+        nums = r.get('part_numbers', {})
+        if nums.get('missing'):
+            hints = nums.get('hints', {})
+            found.append(f"no {nums.get('label')}: " + ', '.join(ref + (f' ({hints[ref]})' if ref in hints else '')
+                                                                for ref in nums['missing']))
+        found += [f"{m['ref']}: {'; '.join(m['problems'])}" for m in nums.get('mismatches', [])]
         found += [f"redraw of {t['sheet']} changed the netlist (undone)" for t in r.get('tidy', []) if not t['netlist_identical']]
     if stage in ('layout', 'route'):            # open connections are expected before routing
         found += [f'DRC {line}' for line in (r.get('drc') or {}).get('lines', [])
@@ -313,6 +327,18 @@ def _problems(stage, r):
         if not r.get('locked_copper', {}).get('survived', True):
             found.append(f"locked copper changed: {r['locked_copper']['missing']} items missing")
     return found
+
+
+def _before_ordering(f):
+    """What the person who orders the board should know, from the fab stage's report."""
+    lines = list(f.get('extra_cost', []))
+    if f.get('corrected'):
+        lines.append(f"{len(f['corrected'])} parts are turned or moved in the placement file by {f['fab']}'s correction table "
+                     '(pipeline.json, `corrected`).')
+    if f.get('off_centre'):
+        lines.append("Placed by KiCad's anchor, which is not the middle of the pads; look at these in the fab's preview: "
+                     + ', '.join(f['off_centre'][:20]))
+    return lines + list(f.get('notes', []))
 
 
 def verdict(report):
@@ -330,7 +356,8 @@ def summary(report):
     v = report['versions']
     lines = [f"# {report['board']}: {verdict(report)}", '',
              f"{report['started']}, {report.get('seconds', 0) / 60:.1f} min. pcb-automation {v.get('pcb-automation')}, "
-             f"KiCad {v.get('kicad')}, Copper {v.get('copper')}, Freerouting {v.get('freerouting') or 'not configured'}.", '',
+             f"KiCad {v.get('kicad')}, Copper {v.get('copper')}, Freerouting {v.get('freerouting') or 'not configured'}."
+             + (f" For {report['fab_label']}." if report.get('fab_label') else ''), '',
              '| Stage | Gate | Minutes | Result |', '|---|---|---|---|']
     for stage in STAGES:
         r = report['stages'].get(stage)
@@ -351,4 +378,5 @@ def summary(report):
         root = Path(report['project'])
         lines += ['', 'Fab pack: ' + ', '.join(f'`{Path(p).relative_to(root).as_posix()}`'
                                                 for p in f['files'].values() if p)]
+        lines += [''] + [f'- {line}' for line in _before_ordering(f)] if _before_ordering(f) else []
     return '\n'.join(lines) + '\n'

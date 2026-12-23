@@ -15,8 +15,8 @@ pytestmark = [pytest.mark.copper, pytest.mark.cad]
 BOARDS = Path(__file__).resolve().parent / 'boards'
 
 
-def build(name, folder):
-    result = pipeline.run(BOARDS / f'{name}.py', out=folder, redraw=False)
+def build(name, folder, fab=None):
+    result = pipeline.run(BOARDS / f'{name}.py', out=folder, redraw=False, fab=fab)
     assert result['ok'], json.dumps(result.get('problems') or result, default=str)[:2000]
     return result['stages'], next(Path(folder).rglob('pipeline.json')).parent
 
@@ -37,3 +37,29 @@ def test_a_symbol_of_several_units(tmp_path):
 def test_two_planes_on_four_layers(tmp_path):
     stages, _ = build('planes4', tmp_path)
     assert stages['route']['drc']['errors'] == 0 and stages['fab']['ok']
+
+
+# ---------------------------------------------------------------------------------- the same board for other fabs
+def test_the_same_board_for_pcbway(tmp_path):
+    stages, out = build('two_side', tmp_path, 'pcbway')
+    bom = list(csv.DictReader((out / 'fab' / 'two_side-bom.csv').open(encoding='utf-8')))
+    assert {r['Designator']: r['Mfg Part #'] for r in bom} == {'C1': 'CL10A105KB8NNNC', 'D1,D2': 'KT-0603R', 'R1,R2': '0603WAF1001T5E'}
+    centroid = list(csv.DictReader((out / 'fab' / 'two_side-cpl.csv').open(encoding='utf-8')))
+    assert {r['Ref'] for r in centroid} == {'C1', 'D1', 'D2', 'R1', 'R2'} and stages['fab']['corrected'] == {}
+    rules = json.loads((out / 'two_side.kicad_pro').read_text(encoding='utf-8'))['board']['design_settings']['rules']
+    assert rules['min_track_width'] == 0.15 and rules['min_via_diameter'] == 0.5
+
+
+def test_the_same_board_for_oshpark_which_assembles_nothing(tmp_path):
+    stages, out = build('two_side', tmp_path, 'oshpark')
+    assert stages['schematic']['part_numbers']['checked'] is False
+    assert stages['fab']['files']['bom'] is None and stages['fab']['files']['cpl'] is None
+    assert [f.name for f in (out / 'fab' / 'gerbers').glob('*.drl')] == ['two_side.drl']       # one drill file
+    assert stages['interference']['parts_with_body'] == 6
+
+
+def test_a_part_without_the_number_the_fab_orders_by_stops_the_build(tmp_path):
+    """Mutation: quad's capacitor has an LCSC number and no manufacturer part number."""
+    result = pipeline.run(BOARDS / 'quad.py', out=tmp_path, redraw=False, fab='pcbway')
+    assert not result['ok'] and result['stopped_at'] == 'schematic'
+    assert 'no manufacturer part number (MPN): C1 (C15849 is CL10A105KB8NNNC)' in pipeline.summary(result)

@@ -8,7 +8,7 @@ import json
 import pytest
 
 from pcb_automation import __main__ as cli
-from pcb_automation import pipeline
+from pcb_automation import fabs, pipeline
 
 SCRIPT = '''
 from pcb_automation.intent import Design
@@ -120,6 +120,17 @@ def test_a_later_stage_starts_from_the_earlier_ones_and_redoes_the_rest(script, 
     assert calls == ['route'] and report['ran'] == ['route']
     assert set(report['stages']) == {'schematic', 'layout', 'route'}       # the old fab result is not kept
     assert '(earlier run)' in pipeline.summary(report).splitlines()[6]
+
+
+def test_the_fab_comes_from_the_script_or_the_command_and_cannot_change_halfway(script, tmp_path, stages):
+    (tmp_path / 'out' / 'tiny').mkdir(parents=True)
+    assert pipeline.run(script, out=tmp_path / 'out')['fab'] == 'jlcpcb'                  # the default
+    report = pipeline.run(script, out=tmp_path / 'out', fab='pcbway')
+    assert report['fab'] == 'pcbway' and 'For PCBWay.' in pipeline.summary(report)
+    with pytest.raises(pipeline.PipelineError, match='built for pcbway, not for oshpark'):
+        pipeline.run(script, out=tmp_path / 'out', stages=['fab'], fab='oshpark')
+    with pytest.raises(fabs.FabError, match='unknown fab'):
+        pipeline.run(script, out=tmp_path / 'out', fab='nobody')
 
 
 def test_unknown_stages_and_scripts_without_a_design_are_refused(script, tmp_path):

@@ -5,10 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quad  # noqa: E402
-from common import ROUTE, RULES, box, model  # noqa: E402
+from common import ROUTE, box, model  # noqa: E402
 
 CONSTRAINTS, MODEL = box(30, 22), 'model'
-SETUP = {'layers': 4, 'planes': ['In1.Cu', 'In2.Cu'], 'rules': RULES,
+SETUP = {'layers': 4, 'planes': ['In1.Cu', 'In2.Cu'],
          'layer_names': {'In1.Cu': 'In1.GND', 'In2.Cu': 'In2.5V'}}
 
 
