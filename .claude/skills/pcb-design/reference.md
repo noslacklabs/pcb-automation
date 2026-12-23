@@ -10,7 +10,7 @@ s.part('U1', 'Regulator_Linear:AP2112K-3.3', 'AP2112K-3.3', 'Package_TO_SOT_SMD:
        {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C23380830')
 s.block('LED1', led, drive='LED1')          # led(b, drive): b.part(b.ref('R'), ...), b.net('A') -> 'LED1_A'
 d.not_assembled('J2')                       # DNP: out of BOM and CPL, still on the board and in the STEP
-d.consign('U9')                             # assembled from parts we send: in BOM and CPL without a part number
+d.consign('U9')                             # no number of the fab: in BOM (by its MPN) and CPL; picked by hand or sent
 d.power_flag('VBUS', 'GND')                 # nets fed from outside (ERC)
 return d.validate()
 ```
@@ -52,6 +52,10 @@ every fab file and the STEP are in the enclosure's frame. A fixed part is locked
   `board.assembled()` (refs in the CPL).
 - A part the fab report lists under `no_model` needs a body of your own, placed from `board.rows` (see
   `examples/usb_led/enclosure.py`, `receptacle()`), and its ref in `stand_ins`.
+- What comes in from outside gets a body too, placed from the connector's row: a plug's moulding, wires, a
+  screwdriver, jumper housings. The gate reports overlaps only, so a missing or too small opening passes without it.
+  `usb_plug()` in the example is one. A USB-C cable's moulding is up to about 12.4 x 6.5 mm (typical): it has to
+  pass the wall when the receptacle sits behind it.
 - `allowed`: pairs that meet by design (a light pipe in its lid hole). A pair is skipped when one label
   contains `a` and the other `b`.
 
@@ -63,15 +67,19 @@ Positions are mm in the enclosure frame.
 |---|---|
 | `board.put(ref, x, y, rot=0, at='center', side=None)` | place a part; `at`: `center`, `origin`, `ll`, `pad:N`; `side`: `front` or `back` (default: the side it is on, at first the front) |
 | `board.place_near(ref, x, y, rots=(0, 90), gap=0.4, side=None)` | the nearest free spot to a point (a pin: `*board.pad_xy(ref, pin)`) on that side |
-| `board.pad_xy(ref, pin)` | a pad's position |
-| `board.text('5V', x, y, side='front', size=None)` | silkscreen text, by default as high as the fab prints well |
+| `board.pad_xy(ref, pin)` | a pad's position (of the first one, when several have the number) |
+| `board.text('5V', x, y, side='front', size=None, rot=0)` | silkscreen text, centred, by default as high as the fab prints well |
+| `board.pour(net, 'In1.Cu')` | copper over the whole layer: this makes a plane (`planes` in SETUP only keeps the router off it) |
+| `board.copper_zone(net, [(x, y), ...], layer='F.Cu')` | a copper area of your own shape, joined solidly to its pads: for amperes and heat |
 | `board.occ[ref]` | a placed part's box `(x0, y0, x1, y1)` |
 | `board.edge_strips(w)` | no tracks within `w` mm of the edge; only for an outline of horizontal and vertical edges |
 | `board.blocked.append((x0, y0, x1, y1))` | keep the packer out of an area (a corridor for a pair) |
 | `recipes.usb_c_crossover(board, 'J1')` | joins the receptacle's two D+ and two D- pads (rotation 0 or 180 only); returns where to go on, below |
 | `recipes.lay(board, net, [p0, p1, ...], layer='F.Cu', width=0.2)` | a locked track, only if it clears every other net |
 | `recipes.via(board, net, (x, y), d=0.6, hole=0.3)` | a locked via |
-| `recipes.kelvin_pair(board, shunt, (pad, pad), amp, (pin, pin))` | the sense pair of a four-terminal shunt |
+| `recipes.link(board, ('C1', 1), ('U1', 3), width=0.25)` | a locked straight track between two pads of a net |
+| `recipes.gnd_fanout(board, net='GND')` | a locked via beside every surface-mount pad of a net that has a plane, on either side of the board; call it after the hand-laid tracks |
+| `recipes.kelvin_pair(board, shunt, (pad, pad), amp, (pin, pin))` | the sense pair of a four-terminal shunt, below |
 | `recipes.stub_via(board, ref, pad)` | a via under a part's body for a boxed-in pin |
 | `board.hand_laid = ['USB_DP', 'USB_DM']` | nets laid in full: the router's copper on them is removed |
 
@@ -82,8 +90,32 @@ Positions are mm in the enclosure frame.
 - `dm_via`: where D- comes out, through a via: go on from there on `B.Cu`;
 - `inward`: `(0, 1)` or `(0, -1)`, the direction from the receptacle into the board.
 
-A recipe that does not fit raises `RecipeError` (the layout stage fails) rather than leaving the net
-to the router. `examples/usb_led/board.py` lays a USB pair from a receptacle to an MCU.
+A recipe that does not fit raises `RecipeError` (the layout stage fails) rather than leaving the net to the router; it
+names the pad, track or via it meets. `examples/usb_led/board.py` lays a USB pair from a receptacle to an MCU.
+
+**Where pads are.** `pcba part <symbol> --footprint <footprint>` prints every pad's centre and size and the courtyard,
+from the origin at rotation 0 with Y up. Rotation turns counter-clockwise: at 90, (x, y) is at (-y, x). In `layout`,
+`board.pad_xy` gives the final place. Which way a connector faces is not in those numbers. KiCad's screw terminals
+(`TerminalBlock_*`) take their wires from -Y at rotation 0, USB receptacles face -Y; `pcba render` shows it.
+
+**Planes** (4 layers). `'planes': ['In1.Cu', 'In2.Cu']` in SETUP and, in `layout`, `board.pour('GND', 'In1.Cu')` and
+`board.pour('+3V3', 'In2.Cu')`. Through-hole pads join a plane by themselves; surface-mount pads need a via:
+`recipes.gnd_fanout(board, 'GND')`, `recipes.gnd_fanout(board, '+3V3')`, after the hand-laid tracks. It returns `no_room`, the
+pads it could not serve.
+
+**Fine pitch** (0.4 mm QFN, as `boards/rp2040_board`). A 0.15 mm track with 0.15 mm clearance leaves each pin; a via does
+not fit between two pins. What worked: supply pins run inwards to 0.45/0.2 mm vias between the pins and the exposed
+pad, a second supply as a ring there, ground vias in the exposed pad between its paste openings, the decoupling
+capacitors outside, and the signals left to the router. JLCPCB charges more for vias under 0.3 mm holes: the report says so.
+
+**Amperes** (as `boards/motor_driver`). The engine does not check copper width. IPC-2221's formula, for 35 um copper on an
+outer layer and 10 degrees more: 1 A 0.3 mm, 2 A 0.8 mm, 3 A 1.4 mm, 5 A 2.8 mm. Lay such a path as locked wide tracks
+(`recipes.lay(..., width=2.4)`), put a `copper_zone` over them, name the nets in `board.hand_laid`, use several vias where it
+changes layer, and tell the user that nothing has checked it.
+
+**A shunt's sense pair.** `kelvin_pair` lays an L from each sense pad to the amplifier's pin right below or above it, on
+the front, with nothing else on the two nets. The two inputs must therefore sit side by side, facing the shunt, under
+the gap between its pads: a TSSOP-8 INA240 or an MSOP-10 INA226 fits, a SOIC-8 INA240 (inputs at opposite corners) does not.
 
 ## What else a board script may define
 
@@ -97,7 +129,7 @@ to the router. `examples/usb_led/board.py` lays a USB pair from a receptacle to 
 | `FILES`, `DRU`, `check_schematic(design, report)` | project libraries, custom rules, an extra schematic gate | schematic, layout |
 | `OUTPUT` | `'boards'`: the build goes to `<scratch>/boards/<design name>` | all |
 
-`SETUP` takes `layers` (2 or 4), `planes` (`['In1.Cu']`), `layer_names`, `netclasses` (track, clearance, via diameter, via
+`SETUP` takes `layers` (2 or 4), `planes` (`['In1.Cu']`, each also needs its `board.pour`), `layer_names`, `netclasses` (track, clearance, via diameter, via
 hole), `class_nets`, `rules` and `title`. Leave `rules` out: the fab gives them. Set one only to be stricter than the fab.
 
 A fab of your own is a JSON file that extends a known one, `{"extends": "jlcpcb", "label": "My house", "rules": {"min_track": 0.15}}`;
@@ -111,8 +143,9 @@ finishes dense boards), `freerouting+copper` (Copper's router on what Freeroutin
 ```
 pcba check boards/<name>/board.py   everything the check stage finds, in under a second
 pcba part MCU_ST_STM32F0:STM32F042F6Px --footprint Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm
-pcba parts "100nF 0603"
-pcba drc <board.kicad_pcb>          KiCad's DRC with parity on any board, with what fails
+pcba parts "100nF 0603"             also an MPN or a number: pcba parts C25804
+pcba drc <board.kicad_pcb>          KiCad's DRC with parity on any board: what fails, and the warnings
+pcba render <board.kicad_pcb>       a picture of each side, with the parts
 pcba parity <root.kicad_sch>        KiCad's netlist against expected_nets.json, pin by pin
 ```
 

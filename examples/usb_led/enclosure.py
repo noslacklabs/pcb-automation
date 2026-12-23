@@ -51,7 +51,8 @@ USB_X = ENC_L / 2                    # receptacle on the front wall, centred
 USB_FACE_Y = WALL                    # its face flush with the inside of the front wall
 USB_FACE_TO_ORIGIN = 3.70            # HRO TYPE-C-31-M-12: front edge to the footprint's origin
 USB_BODY = (8.94, 7.35, 3.26)        # its shell, W x L x H (typical); KiCad 10 ships no model for it
-USB_OPENING = (9.6, 3.9)             # the plug's way in, through the front wall
+USB_PLUG = (12.35, 6.5)              # the moulding of a cable's plug, a large one (typical, check yours)
+USB_OPENING = (13.0, 7.2)            # the moulding's way in: it has to pass the wall for the plug to go in fully
 
 LED_Y = PCB_Y1 - 3.0                 # three light pipes in the lid, in a row along the back
 LED_X = (ENC_L / 2 - 6.0, ENC_L / 2, ENC_L / 2 + 6.0)
@@ -105,12 +106,12 @@ def _cyl(x, y, z0, d, h):
     return Pos(x, y, z0) * Cylinder(d / 2, h, align=(Align.CENTER, Align.CENTER, Align.MIN))
 
 
-def base():
+def base(opening=USB_OPENING):
     """Floor, four walls up to the lid, the standoffs; the USB-C opening and the SWD slot cut out."""
     shell = _box(0, ENC_L, 0, ENC_W, 0, INNER_TOP) - _box(WALL, ENC_L - WALL, WALL, ENC_W - WALL, FLOOR, INNER_TOP)
     for x, y in HOLES:
         shell += _cyl(x, y, FLOOR, STANDOFF_D, STANDOFF_H) - _cyl(x, y, FLOOR, M2_PILOT, STANDOFF_H)
-    w, h = USB_OPENING
+    w, h = opening
     z = PCB_TOP + USB_BODY[2] / 2
     shell -= _box(USB_X - w / 2, USB_X + w / 2, 0, WALL, z - h / 2, z + h / 2)
     shell -= _box(ENC_L - WALL, ENC_L, *SWD_SLOT, PCB_TOP, INNER_TOP)
@@ -143,11 +144,21 @@ def receptacle(x, y, rot):
     return Pos(x, y, PCB_TOP) * Rot(0, 0, rot) * _box(-w / 2, w / 2, front, front + length, 0, h)
 
 
-def model(board, pipe_gap=PIPE_GAP, stand_ins=True):
+def usb_plug(x, y, rot):
+    """The moulding of a cable's plug, pushed home against the receptacle's face. Not a part of the product: it is
+    in the model because an opening that is missing or too small overlaps with nothing else."""
+    from build123d import Pos, Rot
+    (w, h), z = USB_PLUG, USB_BODY[2] / 2
+    front = -USB_FACE_TO_ORIGIN
+    return Pos(x, y, PCB_TOP) * Rot(0, 0, rot) * _box(-w / 2, w / 2, front - 15.0, front, z - h / 2, z + h / 2)
+
+
+def model(board, pipe_gap=PIPE_GAP, stand_ins=True, opening=USB_OPENING):
     """The enclosure around the board, for pcb_automation.interference. `board` is its BoardModel."""
-    items = board.items(z=PCB_Z) + [('Enclosure base', base()), ('Enclosure lid', lid())] + light_pipes(pipe_gap)
+    items = board.items(z=PCB_Z) + [('Enclosure base', base(opening)), ('Enclosure lid', lid())] + light_pipes(pipe_gap)
+    j1 = next(r for r in board.rows if r['Ref'] == 'J1')            # where the board has it, not where it should be
+    items.append(('USB-C plug', usb_plug(float(j1['PosX']), float(j1['PosY']), float(j1['Rot']))))
     if stand_ins and 'J1' not in board.parts:
-        j1 = next(r for r in board.rows if r['Ref'] == 'J1')        # where the board has it, not where it should be
         items.append(('J1 USB-C (stand-in: shell, typical size)',
                       receptacle(float(j1['PosX']), float(j1['PosY']), float(j1['Rot']))))
     return {'items': items, 'stand_ins': ['J1'] if stand_ins else [],

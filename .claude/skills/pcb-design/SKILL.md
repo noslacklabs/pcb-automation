@@ -49,9 +49,10 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
      pin-out is not enough: KiCad's symbol may number differently.
    - Every pin gets a net name or `None` (deliberately open). A net with one pin is refused: it is
      almost always a typo.
-   - `pcba parts "10k 0603"` searches the fab's parts table (offline). Use the LCSC number it shows. If the
-     part is not in the table, do not invent a number: use one you can name a source for, or declare the part
-     `d.consign(ref)` (we send it to the assembler) and tell the user it needs a number.
+   - `pcba parts "10k 0603"` searches the fab's parts table (offline), also by number (`pcba parts C25804`). Use the LCSC
+     number it shows. If the part is not in the table, do not invent a number: use one you can name a source for, or
+     give the part its `MPN` and declare it `d.consign(ref)`: it has no number of the fab, the BOM names the MPN
+     instead, and whoever orders picks it on the fab's page or sends it. The report lists these; tell the user.
      `d.not_assembled(ref)` is for parts nobody fits at the fab (holes, test pads, a header soldered by hand).
    - Supplies: `d.rail(...)` for nets drawn as power symbols; `d.power_flag(...)` on nets fed from a connector.
    - A repeated circuit is a function called once per instance: `sheet.block('LED2', led, drive='LED2')`.
@@ -60,19 +61,26 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
      the report names it, and the user has to confirm it. PCBWay wants through-hole parts in the BOM only, not in the
      placement file; the report names those too.
    - `pcba part ... --footprint` also says when KiCad has no 3D model: that part needs a stand-in body in `model()`.
+     It prints where every pad is, which you need for copper laid by hand.
 4. **Run the schematic stage alone** until it passes:
    `... build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
 5. **The enclosure** (`enclosure.py`): set the board size, the holes, and fix the parts that sit in an
    opening, under a light pipe or against a wall (`fixed`, with a `check` pad so a wrong rotation is caught).
    Run `python boards/<name>/enclosure.py` to rewrite `constraints.json`. The frame is Y up: in it a
-   vertical pin header at rotation 0 runs *down* from pin 1, so rotation 180 runs up.
+   vertical pin header at rotation 0 runs *down* from pin 1; at 90 it runs right, at 180 up, at 270 left.
+   In `model()`, put in everything that must come in from outside: the plug with its moulding, the wires, the
+   screwdriver, the jumper housings. The gate only sees overlaps, so an opening that is missing passes otherwise.
 6. **The layout** (`layout(board)`): place what the enclosure does not fix, near the pins each part serves
    (decoupling capacitors at their supply pins, pull-ups at their pins). Lay what must not be left to a
-   router (a USB pair) with `recipes`, then name those nets in `board.hand_laid`. See reference.md, "Layout".
-7. **Build everything.** Read `report.md`. Fix the first failed gate (table below) and rerun from that stage.
+   router (a USB pair, amperes, a crystal) with `recipes`, then name those nets in `board.hand_laid`. Label what a
+   person has to connect: header pins, polarity, voltage (`board.text`). See reference.md, "Layout".
+7. **Build everything.** Read `report.md`. Fix the first failed gate (table below) and rerun from that stage. Then
+   look at the board: `pcba render <project>/<name>.kicad_pcb` writes a picture of each side. Labels over pads, a
+   connector facing inwards or a part in the wrong place pass every gate and show there.
 8. **Finish** by quoting `report.md` to the user: every stage's gate and numbers, where the fab pack is, and
-   what was not verified: part numbers not in the table, stand-in bodies of typical size, what the report lists as
-   unproven, and the rotations (corrected from a community table: the fab's preview decides).
+   what was not verified. The report names it: parts without a number or with one that is not in the table, stand-in
+   bodies of typical size, KiCad's warnings, what is unproven, and the parts turned in the placement file (by a
+   community table: the fab's preview decides).
 
 ## When a gate fails
 
@@ -84,15 +92,19 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 | ERC `pin_not_connected` | a pin you meant to leave open | give it `None` |
 | parity differences | a pin number that is not the symbol's, two names for one net | `pcba part` again; one net name per net |
 | `nets with a single pin` | a misspelt net name | correct the name |
-| part number missing / mismatch | no number, or the number is another value or size | `pcba parts`; `consign` only when true |
+| part number missing / mismatch | no number, or the number is another value or size | `pcba parts`; with no number to be had, its `MPN` and `consign` (step 3) |
+| check: `no 3D model for ..., and enclosure.py does not name` (a note) | the interference stage will fail on it | a stand-in body in `model()` (reference.md) |
 | DRC naming a rule `JLCPCB: ...` (or the other fab) | two holes, a hole and copper, or a pad ring closer than the fab makes | move the parts or the via |
 | layout: `X is not placed` | the layout script does not place X | `board.put` or `board.place_near` |
 | layout: `pad N sits at (...)` | the enclosure's fixed part has the wrong rotation or anchor | fix `rot` / `anchor` in enclosure.py |
+| layout: `RecipeError ... it meets pad X` | hand-laid copper too close to that pad, track or via | go round it, or move the part |
+| layout: `In1.Cu is declared as a plane ... pours nothing` | `planes` only reserves the layer | `board.pour('GND', 'In1.Cu')` in `layout` |
 | layout: packer has no room | board too small or blocked areas too large | move parts, enlarge the board |
 | route: connections left open | parts too close, a pin boxed in | move parts apart; a second engine: `--engine freerouting+copper` |
 | route: locked copper changed | a recipe's net also routed by hand elsewhere | name the net in `board.hand_laid` |
 | layout or route: `DRC parity ...` | the layout script changed a pad's net, or the board is older than the schematic | the line names the pad and the net; rerun from the layout stage |
 | fab: `the board outline is at ...` | the board is older than `constraints.json` | rerun from the layout stage |
+| route: `tracks on the plane layers` | the nets it names had no way on the signal layers | more room, or a second engine |
 | fab: BOM lines without a number | a part neither stocked nor declared | see step 3 |
 | interference: overlap A <-> B | a part hits the enclosure or another part | move the part, or change the enclosure |
 | interference: no 3D body | KiCad has no model for the part | add a stand-in body in `model()` (reference.md) |

@@ -78,6 +78,8 @@ def model(board, pipe_gap=PIPE_GAP):
     items = board.items(z=PCB_Z) + [('Enclosure base', base()), ('Enclosure lid', lid()), ('Light pipe', pipe)]
     # A part KiCad has no 3D model for (fab report: no_model) needs a body here, placed from board.rows,
     # and its reference in 'stand_ins'. Pairs that meet by design go in 'allowed'.
+    # What has to come in from outside (a plug's moulding, wires, a screwdriver) goes in as a body too: a missing or
+    # too small opening overlaps with nothing else. examples/usb_led/enclosure.py does it for a USB-C plug.
     return {'items': items, 'stand_ins': [], 'allowed': [('Light pipe', 'Enclosure lid')]}
 
 

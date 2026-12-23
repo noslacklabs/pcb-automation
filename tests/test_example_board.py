@@ -102,7 +102,15 @@ def test_a_receptacle_moved_into_the_front_wall_is_caught(built, tmp_path):
     assert moved != pos
     (tmp_path / 'moved.csv').write_text(moved, encoding='utf-8')
     r = _interference(out, pos=str(tmp_path / 'moved.csv'))
-    assert not r['ok'] and [(h['a'], h['b'][:2]) for h in r['overlaps']] == [('Enclosure base', 'J1')]
+    assert not r['ok'] and [(h['a'], h['b']) for h in r['overlaps']] == [('Enclosure base', 'USB-C plug')]
+
+
+def test_an_opening_the_plug_does_not_fit_through_is_caught(built):
+    """Mutation: the opening this example had until phase 5. It let the plug's metal shell through and stopped its
+    moulding at the wall; nothing overlapped, because the plug was not in the model."""
+    out, _ = built
+    r = _interference(out, params={'opening': (9.6, 3.9)})
+    assert not r['ok'] and [(h['a'], h['b']) for h in r['overlaps']] == [('Enclosure base', 'USB-C plug')]
 
 
 def test_a_board_without_its_drill_origin_fails_the_fab_and_interference_gates(copy):
