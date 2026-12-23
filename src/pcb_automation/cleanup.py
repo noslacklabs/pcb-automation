@@ -29,6 +29,32 @@ def _point(x, y):
     return pcbnew.VECTOR2I(MM(x), MM(y))
 
 
+class KeepOuts:
+    """Where the board forbids tracks or vias: its keep-out areas, and those KiCad's own footprints bring along."""
+
+    def __init__(self, b):
+        self.b, self.tracks, self.vias = b, {layer: [] for layer in copper_layers(b)}, []
+        for z in [*b.Zones(), *(z for fp in b.GetFootprints() for z in fp.Zones())]:
+            if not z.GetIsRuleArea():
+                continue
+            layers = [layer for layer in self.tracks if z.IsOnLayer(layer)]
+            if z.GetDoNotAllowTracks():
+                for layer in layers:
+                    self.tracks[layer].append(z)
+            if z.GetDoNotAllowVias() and layers:
+                self.vias.append(z)
+
+    def track_fits(self, layer, a, c, half):
+        s = pcbnew.SEG(_point(*a), _point(*c))
+        return not any(z.Outline().Collide(s, MM(half)) for z in self.tracks[layer])
+
+    def via_fits(self, v, diameter):
+        return not any(z.Outline().Collide(_point(*v), MM(diameter / 2)) for z in self.vias)
+
+    def boxes(self, layer):
+        return [box_mm(z) for z in self.tracks[layer]]
+
+
 def signal_layers(b):
     """Copper layers a track may use: every copper layer that is not reserved for a plane."""
     planes = set(plane_layers(b))
@@ -152,7 +178,8 @@ def _ring(via_d):
 
 
 def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
-    """Ground vias on a grid wherever the top and bottom pours both have room, clear of inner-layer tracks."""
+    """Ground vias on a grid wherever the top and bottom pours both have room, clear of inner-layer tracks and of
+    areas without vias."""
     gnd = b.FindNet(net)
     fills = _fills(b, gnd.GetNetCode())
     outer = [layer for layer in (pcbnew.F_Cu, pcbnew.B_Cu) if layer in fills]
@@ -163,7 +190,7 @@ def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
     vias = [xy_mm(t.GetPosition()) for t in b.GetTracks() if is_via(t)]
     bb = b.GetBoardEdgesBoundingBox()
     x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()))
-    ring = _ring(via_d)
+    ring, keepouts = _ring(via_d), KeepOuts(b)
 
     def inside(layer, x, y):
         return all(fills[layer].Contains(_point(x + dx, y + dy)) for dx, dy in ring)
@@ -174,7 +201,7 @@ def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
         while x < x1:
             if (all(inside(layer, x, y) for layer in outer)
                     and all(geometry.seg_point_dist(*a, *c, x, y) >= via_d / 2 + w + 0.2 for a, c, w in inner)
-                    and all((x - vx) ** 2 + (y - vy) ** 2 >= 1.0 for vx, vy in vias)):
+                    and all((x - vx) ** 2 + (y - vy) ** 2 >= 1.0 for vx, vy in vias) and keepouts.via_fits((x, y), via_d)):
                 add_via(b, gnd, (x, y), via_d, via_hole)
                 vias.append((x, y))
                 added += 1
@@ -201,7 +228,7 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
     holes += [(xy_mm(p.GetPosition()), pcbnew.ToMM(max(p.GetDrillSize().x, p.GetDrillSize().y)) / 2) for p in b.GetPads()
               if p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH)]
     others = {layer: copper_items(b, layer) for layer in copper_layers(b)}
-    ring = _ring(via_d)
+    ring, keepouts = _ring(via_d), KeepOuts(b)
     added, stuck = 0, 0
 
     def anchored(outline):
@@ -226,7 +253,7 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
                     if outline.PointInside(_point(x, y)) and all(f.Contains(_point(x + dx, y + dy)) for dx, dy in ring) \
                             and all(geometry.dist((x, y), c) >= via_hole / 2 + r + hole_gap for c, r in holes) \
                             and all(geometry.clear_of(others[ly], code, (x, y), (x, y), via_d / 2, 0.2)
-                                    for ly in others if ly != layer):
+                                    for ly in others if ly != layer) and keepouts.via_fits((x, y), via_d):
                         spot = (x, y)
                         break
                     x += step
@@ -249,11 +276,12 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
 
     `unrouted` is the `unconnected_items` list of KiCad's DRC report. Each end is a pad centre, a
     via, or the end of the reported track nearest the other item. Tried in order: a straight or
-    one-bend track (or a maze route) on a layer both ends reach; a via beside a top-only end and a
-    track on another layer to the other end (or to a via beside it); a top-layer track from a
-    stranded pad to any other copper of its net within 6 mm. A pad that its net's pour does not reach
-    (KiCad reports the pour as the other end) gets a via beside it into the same net's copper on
-    another layer, or else a top-layer track to other copper of its net. `vias` are the sizes to try, in order.
+    one-bend track (or a maze route) on a layer both ends reach; a via beside an end that is on one
+    outer layer only and a track on another layer to the other end (or to a via beside it); a track
+    from a stranded pad to any other copper of its net within 6 mm, on the pad's own side. A pad that
+    its net's pour does not reach (KiCad reports the pour as the other end) gets a via beside it into
+    the same net's copper on another layer, or else a track to other copper of its net on its side.
+    Keep-out areas are respected throughout. `vias` are the sizes to try, in order.
     Returns (closed, [what is still open]).
     """
     holes = {float(d): hole for d, hole in vias}
@@ -293,15 +321,13 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         on_hole, _, e = ranked[0]
         return e, ({layer} if on_hole else every)
 
-    def clear(layer, net, a, c, half=width / 2):
-        return geometry.clear_of(items[layer], net, a, c, half, clearance)
+    keepouts = KeepOuts(b)
 
-    keepouts = {layer: [] for layer in items}
-    for z in b.Zones():
-        if z.GetIsRuleArea() and z.GetDoNotAllowTracks():
-            for layer in items:
-                if z.IsOnLayer(layer):
-                    keepouts[layer].append(box_mm(z))
+    def clear(layer, net, a, c):
+        return geometry.clear_of(items[layer], net, a, c, width / 2, clearance) and keepouts.track_fits(layer, a, c, width / 2)
+
+    def via_clear(net, v, vd):
+        return all(geometry.clear_of(items[ly], net, v, v, vd / 2, clearance) for ly in items) and keepouts.via_fits(v, vd)
 
     def path(layer, net, a, c):
         """Points of a clear path from a to c on one layer: straight, one bend (L or dog-leg), or a maze route."""
@@ -315,18 +341,18 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         for m in mids:
             if clear(layer, net, a, m) and clear(layer, net, m, c):
                 return [a, m, c]
-        pts = geometry.maze(items[layer], keepouts[layer], net, a, c, width / 2, clearance)
+        pts = geometry.maze(items[layer], keepouts.boxes(layer), net, a, c, width / 2, clearance)
         if pts and all(clear(layer, net, p, q) for p, q in zip(pts, pts[1:])):
             return pts
         return None
 
-    def vias_beside(net, p, toward, limit=8):
-        """Up to `limit` via sites 0.6-2 mm from p whose top-layer stub and barrel clear everything.
+    def vias_beside(net, p, side, toward, limit=8):
+        """Up to `limit` via sites 0.6-2 mm from p whose barrel and stub (on the layer `side`) clear everything.
 
         An existing via of the net within reach comes first, as (its centre, 0): only the stub is new.
         """
         found = [(h, 0) for h, code in sorted(through, key=lambda t: dist(t[0], p))
-                 if code == net and 0.3 < dist(h, p) <= 2.0 and clear(top, net, p, h)][:limit]
+                 if code == net and 0.3 < dist(h, p) <= 2.0 and clear(side, net, p, h)][:limit]
         for vd, _ in vias:
             cands = [(p[0] + r * math.cos(2 * math.pi * k / 16), p[1] + r * math.sin(2 * math.pi * k / 16))
                      for k in range(16) for r in (0.6, 0.8, 1.0, 1.3, 1.6, 2.0)]
@@ -336,7 +362,7 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
                     return found
                 if any(dist(v, h) < vd + 0.1 for h, _ in through):   # never on or against another hole
                     continue
-                if clear(top, net, p, v) and all(clear(ly, net, v, v, vd / 2) for ly in items):
+                if clear(side, net, p, v) and via_clear(net, v, vd):
                     found.append((v, vd))
                     if len(found) >= limit:
                         return found
@@ -352,31 +378,42 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         for layer in items:
             items[layer].append((net.GetNetCode(), 'pt', v, vd / 2))
 
-    def to_copper(net, end):
-        """A top-layer track from a stranded pad to the nearest other copper of its net."""
+    def outer(reach):
+        """The outer layer a one-sided end is on, or None."""
+        return next((layer for layer in (pcbnew.F_Cu, pcbnew.B_Cu) if layer in reach), None)
+
+    def to_copper(net, end, side):
+        """A track on the pad's own side from a stranded pad to the nearest other copper of its net."""
         code = net.GetNetCode()
-        targets = [xy_mm(t.GetStart()) for t in tracks if t.GetNetCode() == code and t.GetLayer() == top]
-        targets += [xy_mm(t.GetEnd()) for t in tracks if t.GetNetCode() == code and t.GetLayer() == top]
-        targets += [xy_mm(p.GetPosition()) for p in b.GetPads() if p.GetNetCode() == code and p.IsOnLayer(top)]
+        targets = [xy_mm(t.GetStart()) for t in tracks if t.GetNetCode() == code and t.GetLayer() == side]
+        targets += [xy_mm(t.GetEnd()) for t in tracks if t.GetNetCode() == code and t.GetLayer() == side]
+        targets += [xy_mm(p.GetPosition()) for p in b.GetPads() if p.GetNetCode() == code and p.IsOnLayer(side)]
         targets = sorted((t for t in targets if 0.3 < dist(t, end) < 6.0), key=lambda t: dist(t, end))
         for t in targets[:40]:
-            pts = path(top, code, end, t)
+            pts = path(side, code, end, t)
             if pts:
                 for p, q in zip(pts, pts[1:]):
-                    track(net, p, q, top)
+                    track(net, p, q, side)
                 return True
         return False
 
-    def to_pour(net, end):
+    def to_pour(net, end, side):
         """A via beside a pad into its net's pour or plane on another layer."""
-        fills = {layer: f for layer, f in _fills(b, net.GetNetCode()).items() if layer != top}
-        for v, vd in vias_beside(net.GetNetCode(), end, end, limit=24):
+        fills = {layer: f for layer, f in _fills(b, net.GetNetCode()).items() if layer != side}
+        for v, vd in vias_beside(net.GetNetCode(), end, side, end, limit=24):
             ring = _ring(vd)
             if any(all(f.Contains(_point(v[0] + dx, v[1] + dy)) for dx, dy in ring) for f in fills.values()):
                 via(net, v, vd)
-                track(net, end, v, top)
+                track(net, end, v, side)
                 return True
         return False
+
+    def ways_to(layer, code, end, reach, toward):
+        """[(point, via)] from which a track on `layer` can leave an end: the end itself (via None) when it is on that
+        layer, else vias beside it on its own outer side (their diameter, 0 for one that is there already)."""
+        if layer in reach:
+            return [(end, None)]
+        return vias_beside(code, end, outer(reach), toward) if outer(reach) is not None else []
 
     for u in unrouted:
         (a_desc, pa), (b_desc, pb) = ((i['description'], (i['pos']['x'], i['pos']['y'])) for i in u['items'])
@@ -384,7 +421,8 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         zone_ends = [d.startswith('Zone') for d in (a_desc, b_desc)]
         if net is not None and sum(zone_ends) == 1:                      # a pad its pour does not reach
             desc, pos = (b_desc, pb) if zone_ends[0] else (a_desc, pa)
-            if desc.startswith('Pad') and f'on {b.GetLayerName(top)}' in desc and (to_pour(net, pos) or to_copper(net, pos)):
+            side = outer({layer for name, layer in layers.items() if f'on {name}' in desc}) if desc.startswith('Pad') else None
+            if side is not None and (to_pour(net, pos, side) or to_copper(net, pos, side)):
                 closed += 1
             else:
                 left.append(f'{a_desc} / {b_desc}')
@@ -403,30 +441,33 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
                     track(net, p, q, layer)
                 done = True
                 break
-        if not done and below:                                             # 2: via(s), then another layer
-            va = [(a, None)] if la == every else vias_beside(code, a, c) if top in la else []
-            vb = [(c, None)] if lc == every else vias_beside(code, c, a) if top in lc else []
-            if not va or not vb:
-                why = 'no room for a via beside ' + ('the first end' if not va else 'the second end')
-            for (pa_, vda), (pb_, vdb) in ((x, y) for x in va for y in vb):
-                if done or (vda and vdb and dist(pa_, pb_) < (vda + vdb) / 2 + clearance) or pa_ == pb_:
+        if not done:                                                       # 2: via(s), then another layer
+            tries = []
+            for rank, layer in enumerate([*below, top]):
+                if layer in la and layer in lc:                            # was step 1
                     continue
-                for layer in below:
-                    pts = path(layer, code, pa_, pb_)
-                    if pts:
-                        for end, v, vd in ((a, pa_, vda), (c, pb_, vdb)):
-                            if vd:                       # a new via
-                                via(net, v, vd)
-                            if vd is not None:           # a new via or an existing one: the stub to it
-                                track(net, end, v, top)
-                        for p, q in zip(pts, pts[1:]):
-                            track(net, p, q, layer)
-                        done = True
-                        break
-        if not done:                    # 3: from a stranded pad to any other copper of its net on the top layer
-            for end, desc in ((a, a_desc), (c, b_desc)):
-                if not done and desc.startswith('Pad'):
-                    done = to_copper(net, end)
+                va, vb = ways_to(layer, code, a, la, c), ways_to(layer, code, c, lc, a)
+                if not va or not vb:
+                    why = 'no room for a via beside ' + ('the first end' if not va else 'the second end')
+                tries += [(n, rank, layer, x, y) for n, (x, y) in enumerate((x, y) for x in va for y in vb)]
+            for _, _, layer, (pa_, vda), (pb_, vdb) in sorted(tries, key=lambda t: t[:2]):       # the nearest vias first
+                if (vda and vdb and dist(pa_, pb_) < (vda + vdb) / 2 + clearance) or pa_ == pb_:
+                    continue
+                pts = path(layer, code, pa_, pb_)
+                if pts:
+                    for end, reach, v, vd in ((a, la, pa_, vda), (c, lc, pb_, vdb)):
+                        if vd:                       # a new via
+                            via(net, v, vd)
+                        if vd is not None:           # a new via or an existing one: the stub to it
+                            track(net, end, v, outer(reach))
+                    for p, q in zip(pts, pts[1:]):
+                        track(net, p, q, layer)
+                    done = True
+                    break
+        if not done:                    # 3: from a stranded pad to any other copper of its net on its side
+            for end, reach, desc in ((a, la, a_desc), (c, lc, b_desc)):
+                if not done and desc.startswith('Pad') and outer(reach) is not None:
+                    done = to_copper(net, end, outer(reach))
         if done:
             closed += 1
         else:

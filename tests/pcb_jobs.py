@@ -129,6 +129,43 @@ def close_holes(pcb, dru=None):
     board.save(dru)
 
 
+SHT4X = 'Sensor_Humidity:Sensirion_DFN-4_1.5x1.5mm_P0.8mm_SHT4x_NoCentralPad'      # KiCad's own keep-out under the part
+
+
+def open_gap(pcb, kind):
+    """An unrouted board with open connections for route._finish to close. Net G is poured on both sides where a case
+    needs a pour; an area named 'no copper' keeps the pours off a pad."""
+    parts = {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'A', 2: 'C'})}
+    if kind == 'footprint keepout':
+        parts = {'U1': part(SHT4X, {1: 'B', 2: 'C', 3: 'D', 4: 'A'}), 'R2': part(R0603, {1: 'A', 2: 'E'})}
+    if kind in ('back pad off its pour', 'no vias here'):
+        parts = {'R1': part(R0603, {1: 'G', 2: 'B'}), 'J1': part('Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical', {1: 'G'})}
+    board = _board(pcb, parts)
+    both = ('F_Cu', 'B_Cu')
+    if kind == 'front to back':
+        board.put('R1', 10.0, 20.0)
+        board.put('R2', 20.0, 20.0, side='back')
+    elif kind == 'keepout between':                  # the straight track would cross it
+        board.put('R1', 10.0, 20.0, rot=180)
+        board.put('R2', 20.0, 20.0)
+        board.rule_area('no tracks', 14.0, 17.0, 16.0, 23.0, footprints=False, tracks=True, fills=False, layers=both)
+    elif kind == 'footprint keepout':
+        board.put('U1', 20.0, 20.0)
+        x, y = board.pad_xy('U1', 4)
+        board.put('R2', x + (6.0 if x < 20.0 else -6.0), y, rot=0 if x < 20.0 else 180, at='pad:1')     # beyond the part
+    elif kind == 'back pad off its pour':
+        board.put('J1', 30.0, 30.0)
+        board.put('R1', 10.0, 20.0, side='back')
+        x, y = board.pad_xy('R1', 1)
+        board.rule_area('no copper', x - 1.0, y - 1.0, x + 1.0, y + 1.0, footprints=False, fills=True, layers=('B_Cu',))
+    elif kind == 'no vias here':
+        board.put('J1', 30.0, 30.0)
+        board.put('R1', 30.0, 10.0)
+        board.rule_area('no vias', 5.0, 5.0, 20.0, 35.0, footprints=False, vias=True, fills=False, layers=both)
+    board.save()
+    return {ref: board.pad_xy(ref, 4 if ref == 'U1' else 1) for ref in parts}
+
+
 def mech_apply(pcb, constraints):
     """Apply a constraints dict to a board with a USB-C receptacle J1 and a resistor R1."""
     c = mech.validate(constraints)
