@@ -403,9 +403,9 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         for layer in items:
             items[layer].append((net.GetNetCode(), 'pt', v, vd / 2))
 
-    def outer(reach):
+    def outer(on):
         """The outer layer a one-sided end is on, or None."""
-        return next((layer for layer in (pcbnew.F_Cu, pcbnew.B_Cu) if layer in reach), None)
+        return next((layer for layer in (pcbnew.F_Cu, pcbnew.B_Cu) if layer in on), None)
 
     def to_copper(net, end, side):
         """A track on the pad's own side from a stranded pad to the nearest other copper of its net."""
@@ -433,12 +433,12 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
                 return True
         return False
 
-    def ways_to(layer, code, end, reach, toward):
+    def ways_to(layer, code, end, on, toward):
         """[(point, via)] from which a track on `layer` can leave an end: the end itself (via None) when it is on that
         layer, else vias beside it on its own outer side (their diameter, 0 for one that is there already)."""
-        if layer in reach:
+        if layer in on:
             return [(end, None)]
-        return vias_beside(code, end, outer(reach), toward) if outer(reach) is not None else []
+        return vias_beside(code, end, outer(on), toward) if outer(on) is not None else []
 
     for u in unrouted:
         (a_desc, pa), (b_desc, pb) = ((i['description'], (i['pos']['x'], i['pos']['y'])) for i in u['items'])
@@ -480,19 +480,19 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
                     continue
                 pts = path(layer, code, pa_, pb_)
                 if pts:
-                    for end, reach, v, vd in ((a, la, pa_, vda), (c, lc, pb_, vdb)):
+                    for end, on, v, vd in ((a, la, pa_, vda), (c, lc, pb_, vdb)):
                         if vd:                       # a new via
                             via(net, v, vd)
                         if vd is not None:           # a new via or an existing one: the stub to it
-                            track(net, end, v, outer(reach))
+                            track(net, end, v, outer(on))
                     for p, q in zip(pts, pts[1:]):
                         track(net, p, q, layer)
                     done = True
                     break
         if not done:                    # 3: from a stranded pad to any other copper of its net on its side
-            for end, reach, desc in ((a, la, a_desc), (c, lc, b_desc)):
-                if not done and desc.startswith('Pad') and outer(reach) is not None:
-                    done = to_copper(net, end, outer(reach))
+            for end, on, desc in ((a, la, a_desc), (c, lc, b_desc)):
+                if not done and desc.startswith('Pad') and outer(on) is not None:
+                    done = to_copper(net, end, outer(on))
         if done:
             closed += 1
         else:

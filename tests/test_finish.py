@@ -28,6 +28,14 @@ def test_a_gap_is_closed_with_copper_that_is_allowed_there(tmp_path, kind):
     assert done['gaps_closed'] == 1 and done['left_open'] == []
 
 
+def test_several_gaps_are_closed_in_one_round(tmp_path):
+    """Mutation: closing the first one by a via used to overwrite the distance limit, and the second one crashed."""
+    before, done, after = finish(tmp_path, 'two front to back')
+    assert before['unrouted'] == 2 and before['errors'] == 0, before['lines']
+    assert after['errors'] == 0 and after['unrouted'] == 0, (done, after['lines'])
+    assert done['gaps_closed'] == 2 and done['left_open'] == []
+
+
 def test_a_pad_on_the_back_that_its_pour_does_not_reach_gets_a_via(tmp_path):
     _, done, after = finish(tmp_path, 'back pad off its pour', POUR)
     assert after['errors'] == 0 and after['unrouted'] == 0, (done, after['lines'])

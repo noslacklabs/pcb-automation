@@ -139,6 +139,8 @@ def open_gap(pcb, kind):
     """An unrouted board with open connections for route._finish to close. Net G is poured on both sides where a case
     needs a pour; an area named 'no copper' keeps the pours off a pad."""
     parts = {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'A', 2: 'C'})}
+    if kind == 'two front to back':
+        parts = {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'A', 2: 'B'})}
     if kind == 'footprint keepout':
         parts = {'U1': part(SHT4X, {1: 'B', 2: 'C', 3: 'D', 4: 'A'}), 'R2': part(R0603, {1: 'A', 2: 'E'})}
     if kind in ('pads on the grid', 'pad larger than the reach of a via'):
@@ -148,7 +150,7 @@ def open_gap(pcb, kind):
         parts = {'R1': part(R0603, {1: 'G', 2: 'B'}), 'J1': part('Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical', {1: 'G'})}
     board = _board(pcb, parts)
     both = ('F_Cu', 'B_Cu')
-    if kind == 'front to back':
+    if kind in ('front to back', 'two front to back'):
         board.put('R1', 10.0, 20.0)
         board.put('R2', 20.0, 20.0, side='back')
     elif kind == 'keepout between':                  # the straight track would cross it
