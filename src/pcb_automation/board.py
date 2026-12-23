@@ -372,6 +372,11 @@ class Board:
         return sorted(set(self.fp) - set(self.occ))
 
     # ------------------------------------------------------------------ zones
+    def _named(self, net):
+        """The net of a copper area, by its full or its short name. A name the board does not have is refused: a new
+        net would be copper that connects nothing."""
+        return self.nets.get(net) or self.find_net(net)
+
     def _polygon(self, zone, pts):
         o = zone.Outline()
         o.NewOutline()
@@ -422,10 +427,11 @@ class Board:
 
     def pour(self, net, layer, clearance=0.25, min_width=0.2, thermal_gap=0.3, spoke=0.4, priority=0, islands='keep',
              name=None):
-        """A copper pour of `net` over the whole board on one layer, with thermal reliefs."""
+        """A copper pour of `net` over the whole board on one layer, with thermal reliefs. This is what makes a plane:
+        `planes` in SETUP only keeps the router off the layer."""
         z = pcbnew.ZONE(self.b)
         z.SetLayer(layer_id(layer))
-        z.SetNet(self.net(net))
+        z.SetNet(self._named(net))
         z.SetZoneName(name or f'{net} {self.b.GetLayerName(layer_id(layer))}')
         z.SetMinThickness(MM(min_width))
         z.SetLocalClearance(MM(clearance))
@@ -440,10 +446,10 @@ class Board:
         return z
 
     def copper_zone(self, net, pts, layer='F_Cu', priority=1, clearance=0.2, min_width=0.2):
-        """A hand-drawn copper area: solid pad connections, above the pours."""
+        """A hand-drawn copper area: solid pad connections, above the pours. `net` by its full or its short name."""
         z = pcbnew.ZONE(self.b)
         z.SetLayer(layer_id(layer))
-        z.SetNet(self.net(net))
+        z.SetNet(self._named(net))
         z.SetZoneName(f'{net.rsplit("/", 1)[-1]} copper')
         z.SetMinThickness(MM(min_width))
         z.SetLocalClearance(MM(clearance))
@@ -511,6 +517,12 @@ def copper_items(b, layer):
         if p.IsOnLayer(layer) or p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH):
             items.append((p.GetNetCode(), 'box', box_mm(p), 0.0))
     return items
+
+
+def smd_pads(b, layers=(pcbnew.F_Cu, pcbnew.B_Cu)):
+    """[(name, box)] of every surface-mount pad on one of `layers`, in page mm: where a via would draw the solder away."""
+    return [(f'{p.GetParentFootprint().GetReference()}.{p.GetNumber()}', box_mm(p)) for p in b.GetPads()
+            if p.GetAttribute() in (pcbnew.PAD_ATTRIB_SMD, pcbnew.PAD_ATTRIB_CONN) and any(p.IsOnLayer(layer) for layer in layers)]
 
 
 def add_track(b, net, a, c, layer, width, locked=False):

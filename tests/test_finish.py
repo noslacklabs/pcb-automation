@@ -38,3 +38,18 @@ def test_stitching_keeps_out_of_areas_without_vias(tmp_path):
     _, done, after = finish(tmp_path, 'no vias here', POUR)
     assert after['errors'] == 0, after['lines']
     assert done['stitching_vias'] >= 20                     # and still stitches the rest of the 40 x 40 mm board
+
+
+def test_no_via_of_the_finish_lands_on_a_solder_pad(tmp_path):
+    """A hole in a pad draws the solder away. Both ground pads lie on the stitching grid."""
+    _, done, after = finish(tmp_path, 'pads on the grid', POUR)
+    assert after['errors'] == 0 and after['unrouted'] == 0, (done, after['lines'])
+    assert done['vias_in_pads'] == [] and done['stitching_vias'] >= 40
+    assert worker.call(f'{JOBS}:vias_on_pads', pcb=str(tmp_path / 'board.kicad_pcb')) == []
+
+
+def test_a_via_that_has_to_go_into_a_pad_is_named(tmp_path):
+    """Mutation: the tab's own pour does not reach it, and it is too large for a via beside it."""
+    _, done, after = finish(tmp_path, 'pad larger than the reach of a via', POUR)
+    assert after['errors'] == 0 and after['unrouted'] == 0, (done, after['lines'])
+    assert done['vias_in_pads'] == ['Q1.2']

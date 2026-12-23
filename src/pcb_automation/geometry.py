@@ -42,9 +42,11 @@ def seg_box_dist(a, b, box, step=0.05):
     return min(dist_to_box(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, box) for i in range(n + 1))
 
 
-def clear_of(items, net, a, b, half, clearance):
-    """True when a track from a to b (half width `half`) keeps `clearance` from every item of another net."""
-    for code, kind, g, w in items:
+def blocker(items, net, a, b, half, clearance):
+    """The first item of another net that a track from a to b (half width `half`) comes closer to than `clearance`,
+    or None."""
+    for item in items:
+        code, kind, g, w = item
         if code == net:
             continue
         need = half + w + clearance
@@ -55,8 +57,13 @@ def clear_of(items, net, a, b, half, clearance):
         else:
             d = seg_box_dist(a, b, g)
         if d < need:
-            return False
-    return True
+            return item
+    return None
+
+
+def clear_of(items, net, a, b, half, clearance):
+    """True when a track from a to b (half width `half`) keeps `clearance` from every item of another net."""
+    return blocker(items, net, a, b, half, clearance) is None
 
 
 def point_in_polygon(x, y, poly):

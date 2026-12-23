@@ -132,12 +132,18 @@ def close_holes(pcb, dru=None):
 SHT4X = 'Sensor_Humidity:Sensirion_DFN-4_1.5x1.5mm_P0.8mm_SHT4x_NoCentralPad'      # KiCad's own keep-out under the part
 
 
+TAB = 'Package_TO_SOT_SMD:TO-263-2'                       # a tab of about 11 x 9 mm
+
+
 def open_gap(pcb, kind):
     """An unrouted board with open connections for route._finish to close. Net G is poured on both sides where a case
     needs a pour; an area named 'no copper' keeps the pours off a pad."""
     parts = {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'A', 2: 'C'})}
     if kind == 'footprint keepout':
         parts = {'U1': part(SHT4X, {1: 'B', 2: 'C', 3: 'D', 4: 'A'}), 'R2': part(R0603, {1: 'A', 2: 'E'})}
+    if kind in ('pads on the grid', 'pad larger than the reach of a via'):
+        parts = {'J1': part('Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical', {1: 'G'}),
+                 'C1': part('Capacitor_SMD:C_1206_3216Metric', {1: 'G', 2: 'A'}), 'Q1': part(TAB, {1: 'B', 2: 'G', 3: 'C'})}
     if kind in ('back pad off its pour', 'no vias here'):
         parts = {'R1': part(R0603, {1: 'G', 2: 'B'}), 'J1': part('Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical', {1: 'G'})}
     board = _board(pcb, parts)
@@ -162,6 +168,13 @@ def open_gap(pcb, kind):
         board.put('J1', 30.0, 30.0)
         board.put('R1', 30.0, 10.0)
         board.rule_area('no vias', 5.0, 5.0, 20.0, 35.0, footprints=False, vias=True, fills=False, layers=both)
+    elif kind in ('pads on the grid', 'pad larger than the reach of a via'):
+        board.put('J1', 34.0, 34.0)
+        board.put('C1', 10.0, 30.0, at='pad:1')              # both on the stitching grid (every 4 mm from 2 mm)
+        board.put('Q1', 18.0, 14.0, at='pad:2')
+        if kind == 'pad larger than the reach of a via':     # no fill reaches the tab, and no via beside it is near enough
+            x, y = board.pad_xy('Q1', 2)
+            board.rule_area('no copper', x - 8.0, y - 8.0, x + 8.0, y + 8.0, footprints=False, fills=True, layers=('F_Cu',))
     board.save()
     return {ref: board.pad_xy(ref, 4 if ref == 'U1' else 1) for ref in parts}
 
@@ -257,6 +270,60 @@ def kelvin(pcb, block=False):
     return {'tracks': by_net, 'hand_laid': board.hand_laid, 'u1_10': board.pad_xy('U1', 10), 'u1_9': board.pad_xy('U1', 9)}
 
 
+def obstacles(pcb):
+    """What each recipe says is in its way: a pad, a track and a via of other nets."""
+    from pcb_automation.board import add_via
+    board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'}), 'R2': part(R0603, {1: 'C', 2: 'D'})})
+    board.put('R1', 10.0, 10.0)
+    board.put('R2', 10.0, 20.0)
+    add_track(board.b, board.net('D'), board.frame.page(5.0, 14.0), board.frame.page(9.5, 14.0), pcbnew.F_Cu, 0.2)
+    add_via(board.b, board.net('D'), board.frame.page(20.0, 10.0), 0.6, 0.3)
+    a = board.pad_xy('R1', 1)
+    said = {}
+    for name, call in (('pad', lambda: recipes.lay(board, 'A', [a, (a[0] + 5.0, a[1])])),
+                       ('track', lambda: recipes.lay(board, 'A', [a, (a[0], a[1] + 8.0)])),
+                       ('via', lambda: recipes.via(board, 'A', (20.3, 10.0))),
+                       ('link', lambda: recipes.link(board, ('R1', '1'), (15.0, 10.0)))):
+        try:
+            call()
+        except recipes.RecipeError as error:
+            said[name] = str(error)
+    return said
+
+
+def fanout_among_tracks(pcb):
+    """Ground fan-out where a hand-laid track of another net passes right beside the ground pad, and for a part on
+    the back, whose via must not land on a pad of the front."""
+    parts = {'C1': part('Capacitor_SMD:C_0603_1608Metric', {1: 'V', 2: 'GND'}),
+             'C2': part('Capacitor_SMD:C_0603_1608Metric', {1: 'V', 2: 'GND'}), 'R1': part(R0603, {1: 'A', 2: 'B'})}
+    board = _board(pcb, parts, layers=4, planes=['In1.Cu'])
+    board.put('C1', 10.0, 20.0)
+    x, y = board.pad_xy('C1', 2)
+    recipes.lay(board, 'A', [(x + 1.1, y - 4.0), (x + 1.1, y + 4.0)])      # where the via would go
+    board.put('C2', 25.0, 20.0, side='back')
+    x, y = board.pad_xy('C2', 2)
+    away = 1.0 if x > 25.0 else -1.0
+    board.put('R1', x + away * 1.1, y, at='pad:1', rot=0 if away > 0 else 180)
+    board.pour('GND', 'In1.Cu')
+    report = recipes.gnd_fanout(board)
+    board.save()
+    return report
+
+
+def short_net_name(pcb):
+    """A copper area for a net of a sub-sheet, given by its short name; and one for a net the board does not have."""
+    board = _board(pcb, {'R1': part(R0603, {1: '/Power/SW', 2: 'B'})})
+    board.put('R1', 10.0, 10.0)
+    zone = board.copper_zone('SW', [(5, 5), (9, 5), (9, 9), (5, 9)])
+    out = {'net': str(zone.GetNetname()), 'nets': sorted(str(n) for n in board.b.GetNetsByName().keys() if str(n))}
+    try:
+        board.copper_zone('SWX', [(5, 5), (9, 5), (9, 9), (5, 9)])
+        out['refused'] = None
+    except BoardError as error:
+        out['refused'] = str(error)
+    return out
+
+
 def fanout(pcb):
     """Ground fan-out on a four-layer board with a plane: one locked via beside each SMD ground pad."""
     parts = {f'C{i}': part('Capacitor_SMD:C_0603_1608Metric', {1: f'V{i}', 2: 'GND'}) for i in range(1, 5)}
@@ -274,6 +341,7 @@ def fanout(pcb):
 def plane_track(pcb):
     """A signal track on a plane layer: KiCad's DRC accepts it, stats.plane_tracks has to count it."""
     board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'})}, layers=4, planes=['In1.Cu'])
+    board.net('GND')                                         # no part is on it here
     board.put('R1', 10.0, 10.0)
     board.pour('GND', 'In1.Cu')
     before = stats.plane_tracks(board.b)
@@ -378,3 +446,15 @@ def clear_drill_origin(pcb):
     b = pcbnew.LoadBoard(str(pcb))
     b.GetDesignSettings().SetAuxOrigin(pcbnew.VECTOR2I(0, 0))
     pcbnew.SaveBoard(str(pcb), b)
+
+
+def vias_on_pads(pcb):
+    """Every surface-mount pad a via's copper touches, measured here and not by the code under test."""
+    b, found = pcbnew.LoadBoard(str(pcb)), []
+    vias = [t for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+    for p in b.GetPads():
+        if p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and (p.IsOnLayer(pcbnew.F_Cu) or p.IsOnLayer(pcbnew.B_Cu)):
+            shape = p.GetEffectiveShape(pcbnew.F_Cu if p.IsOnLayer(pcbnew.F_Cu) else pcbnew.B_Cu)
+            if any(shape.Collide(v.GetPosition(), v.GetWidth(pcbnew.F_Cu) // 2) for v in vias):
+                found.append(f'{p.GetParentFootprint().GetReference()}.{p.GetNumber()}')
+    return found

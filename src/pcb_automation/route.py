@@ -147,7 +147,7 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
         cleanup.fill(b)
         stitched = 0
         if ground:                      # new tracks can cut a piece off a pour: tie every piece down again
-            stitched, _ = cleanup.stitch_islands(b, ground.get('net', 'GND'))
+            stitched, _ = cleanup.stitch_islands(b, ground.get('net', 'GND'), in_pads=True)
             out['island_vias'] += stitched
             cleanup.fill(b)
         pcbnew.SaveBoard(str(pcb), b)
@@ -156,6 +156,7 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
             break
     if silk:
         out['silk_refs_moved'], out['silk_refs_kept_on_fab'] = cleanup.silk_refs(b, *text)
+    out['vias_in_pads'] = cleanup.vias_in_pads(b)
     b.BuildConnectivity()
     pcbnew.SaveBoard(str(pcb), b)
     _say('finish done')

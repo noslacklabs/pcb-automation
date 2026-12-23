@@ -10,6 +10,9 @@
   track and via is checked for clearance against every other net before it is added.
 - `silk_refs`: move references parked on the fabrication layer onto the silkscreen where one fits.
 
+No via goes into a surface-mount pad, its own net's included: an open hole there draws the solder away. Only when a
+pad cannot be connected otherwise does it get one, and `vias_in_pads` names it for the report.
+
 Locked copper is never removed here: locked means laid by hand (recipes.py).
 Runs in KiCad's Python (see worker.py). Geometry is in page mm.
 """
@@ -19,10 +22,11 @@ import math
 import pcbnew
 
 from . import geometry
-from .board import add_track, add_via, box_mm, copper_items, copper_layers, is_via, plane_layers, xy_mm
+from .board import add_track, add_via, box_mm, copper_items, copper_layers, is_via, plane_layers, smd_pads, xy_mm
 
 MM = pcbnew.FromMM
 VIAS = ((0.6, 0.3), (0.45, 0.2))        # (diameter, hole): the standard via, then the smallest; a fab gives its own
+PAD_GAP = 0.05                          # mm between a via's ring and a solder pad
 
 
 def _point(x, y):
@@ -53,6 +57,18 @@ class KeepOuts:
 
     def boxes(self, layer):
         return [box_mm(z) for z in self.tracks[layer]]
+
+
+def _off_pads(pads, v, diameter):
+    """True when a via at v touches none of the solder pads (board.smd_pads)."""
+    return all(geometry.dist_to_box(*v, box) >= diameter / 2 + PAD_GAP for _, box in pads)
+
+
+def vias_in_pads(b):
+    """The surface-mount pads with the hole of a via in them, by name. Vias laid by hand (locked) are not counted."""
+    pads = smd_pads(b)
+    vias = [(xy_mm(t.GetPosition()), pcbnew.ToMM(t.GetDrillValue()) / 2) for t in b.GetTracks() if is_via(t) and not t.IsLocked()]
+    return sorted({name for name, box in pads if any(geometry.dist_to_box(*v, box) < r for v, r in vias)})
 
 
 def signal_layers(b):
@@ -178,8 +194,8 @@ def _ring(via_d):
 
 
 def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
-    """Ground vias on a grid wherever the top and bottom pours both have room, clear of inner-layer tracks and of
-    areas without vias."""
+    """Ground vias on a grid wherever the top and bottom pours both have room, clear of inner-layer tracks, of solder
+    pads and of areas without vias."""
     gnd = b.FindNet(net)
     fills = _fills(b, gnd.GetNetCode())
     outer = [layer for layer in (pcbnew.F_Cu, pcbnew.B_Cu) if layer in fills]
@@ -190,7 +206,7 @@ def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
     vias = [xy_mm(t.GetPosition()) for t in b.GetTracks() if is_via(t)]
     bb = b.GetBoardEdgesBoundingBox()
     x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()))
-    ring, keepouts = _ring(via_d), KeepOuts(b)
+    ring, keepouts, pads = _ring(via_d), KeepOuts(b), smd_pads(b)
 
     def inside(layer, x, y):
         return all(fills[layer].Contains(_point(x + dx, y + dy)) for dx, dy in ring)
@@ -201,7 +217,8 @@ def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
         while x < x1:
             if (all(inside(layer, x, y) for layer in outer)
                     and all(geometry.seg_point_dist(*a, *c, x, y) >= via_d / 2 + w + 0.2 for a, c, w in inner)
-                    and all((x - vx) ** 2 + (y - vy) ** 2 >= 1.0 for vx, vy in vias) and keepouts.via_fits((x, y), via_d)):
+                    and all((x - vx) ** 2 + (y - vy) ** 2 >= 1.0 for vx, vy in vias) and keepouts.via_fits((x, y), via_d)
+                    and _off_pads(pads, (x, y), via_d)):
                 add_via(b, gnd, (x, y), via_d, via_hole)
                 vias.append((x, y))
                 added += 1
@@ -210,12 +227,13 @@ def stitch(b, net='GND', pitch=4.0, via_d=0.6, via_hole=0.3):
     return added
 
 
-def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.25):
+def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.25, in_pads=False):
     """One via into every top or bottom ground island that has no ground via or through-hole pad of its own.
 
     A through-hole pad with a thermal relief sits in a gap of the fill, so it counts as the island's when
     the island's outline comes within reach of it. The new via goes inside that island (not merely inside
-    some fill of the layer), clear of other nets on the other layers and `hole_gap` from every other hole.
+    some fill of the layer), clear of other nets on the other layers and of solder pads, and `hole_gap` from every
+    other hole. `in_pads` allows a solder pad where an island has no other place.
     Returns (vias added, islands without room).
     """
     gnd = b.FindNet(net)
@@ -228,7 +246,7 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
     holes += [(xy_mm(p.GetPosition()), pcbnew.ToMM(max(p.GetDrillSize().x, p.GetDrillSize().y)) / 2) for p in b.GetPads()
               if p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH)]
     others = {layer: copper_items(b, layer) for layer in copper_layers(b)}
-    ring, keepouts = _ring(via_d), KeepOuts(b)
+    ring, keepouts, pads = _ring(via_d), KeepOuts(b), smd_pads(b)
     added, stuck = 0, 0
 
     def anchored(outline):
@@ -245,7 +263,7 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
                 continue
             bb = outline.BBox()
             x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()))
-            spot = None
+            spot, on_pad = None, None
             y = y0
             while spot is None and y <= y1:
                 x = x0
@@ -254,10 +272,13 @@ def stitch_islands(b, net='GND', via_d=0.6, via_hole=0.3, step=0.25, hole_gap=0.
                             and all(geometry.dist((x, y), c) >= via_hole / 2 + r + hole_gap for c, r in holes) \
                             and all(geometry.clear_of(others[ly], code, (x, y), (x, y), via_d / 2, 0.2)
                                     for ly in others if ly != layer) and keepouts.via_fits((x, y), via_d):
-                        spot = (x, y)
-                        break
+                        if _off_pads(pads, (x, y), via_d):
+                            spot = (x, y)
+                            break
+                        on_pad = on_pad or (x, y)
                     x += step
                 y += step
+            spot = spot or (on_pad if in_pads else None)
             if spot is None:
                 stuck += 1
                 continue
@@ -281,7 +302,8 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
     from a stranded pad to any other copper of its net within 6 mm, on the pad's own side. A pad that
     its net's pour does not reach (KiCad reports the pour as the other end) gets a via beside it into
     the same net's copper on another layer, or else a track to other copper of its net on its side.
-    Keep-out areas are respected throughout. `vias` are the sizes to try, in order.
+    Keep-out areas are respected throughout. `vias` are the sizes to try, in order; a via goes into a solder pad only
+    when no size fits beside it.
     Returns (closed, [what is still open]).
     """
     holes = {float(d): hole for d, hole in vias}
@@ -321,7 +343,7 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
         on_hole, _, e = ranked[0]
         return e, ({layer} if on_hole else every)
 
-    keepouts = KeepOuts(b)
+    keepouts, pads = KeepOuts(b), smd_pads(b)
 
     def clear(layer, net, a, c):
         return geometry.clear_of(items[layer], net, a, c, width / 2, clearance) and keepouts.track_fits(layer, a, c, width / 2)
@@ -349,17 +371,20 @@ def close_gaps(b, unrouted, width=0.15, clearance=0.15, reach=40.0, vias=VIAS):
     def vias_beside(net, p, side, toward, limit=8):
         """Up to `limit` via sites 0.6-2 mm from p whose barrel and stub (on the layer `side`) clear everything.
 
-        An existing via of the net within reach comes first, as (its centre, 0): only the stub is new.
+        An existing via of the net within reach comes first, as (its centre, 0): only the stub is new. Sites in a
+        solder pad come last.
         """
         found = [(h, 0) for h, code in sorted(through, key=lambda t: dist(t[0], p))
                  if code == net and 0.3 < dist(h, p) <= 2.0 and clear(side, net, p, h)][:limit]
-        for vd, _ in vias:
+        for on_pad, vd in [(on_pad, vd) for on_pad in (False, True) for vd, _ in vias]:
             cands = [(p[0] + r * math.cos(2 * math.pi * k / 16), p[1] + r * math.sin(2 * math.pi * k / 16))
                      for k in range(16) for r in (0.6, 0.8, 1.0, 1.3, 1.6, 2.0)]
             cands.sort(key=lambda v: dist(v, toward) + dist(v, p))
             for v in cands:
                 if len(found) >= limit:
                     return found
+                if _off_pads(pads, v, vd) == on_pad:
+                    continue
                 if any(dist(v, h) < vd + 0.1 for h, _ in through):   # never on or against another hole
                     continue
                 if clear(side, net, p, v) and via_clear(net, v, vd):

@@ -185,6 +185,30 @@ def test_the_ground_fan_out_gives_every_smd_ground_pad_a_locked_via_to_the_plane
     assert out['plane_tracks']['segments'] == 0
 
 
+def test_the_fan_out_keeps_clear_of_hand_laid_tracks_and_serves_both_sides(tmp_path):
+    """Mutation: a track of another net where the via would go, and a front pad behind a ground pad on the back."""
+    from pcb_automation import kicad
+    out = job('fanout_among_tracks', tmp_path)
+    assert out['vias'] == 2 and out['no_room'] == []
+    drc = kicad.drc(tmp_path / 'board.kicad_pcb', parity=False)
+    assert drc['errors'] == 0, drc['lines']
+
+
+def test_a_recipe_that_does_not_fit_says_what_is_in_its_way(tmp_path):
+    said = job('obstacles', tmp_path)
+    assert 'it meets pad R1.2 (B) at (10.8' in said['pad']
+    assert 'it meets a track of D at (' in said['track']
+    assert 'it meets a via of D at (20.00, 10.00)' in said['via']
+    assert 'it meets pad R1.2 (B)' in said['link']
+
+
+def test_a_copper_area_takes_a_net_by_its_short_name_and_refuses_one_that_is_not_there(tmp_path):
+    """Mutation: a short name used to make a new net, whose copper then connected nothing."""
+    out = job('short_net_name', tmp_path)
+    assert out['net'] == '/Power/SW' and 'SW' not in out['nets']
+    assert "net 'SWX': 0 nets of that name" in out['refused']
+
+
 def test_a_signal_track_on_a_plane_layer_is_counted(tmp_path):
     """Mutation: KiCad's DRC accepts a signal track on a ground plane; the route gate needs this count."""
     out = job('plane_track', tmp_path)
