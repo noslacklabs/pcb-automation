@@ -23,7 +23,10 @@ def pytest_collection_modifyitems(config, items):
     no_kicad = _kicad_missing()
     found = copper.installed_version()
     no_copper = no_kicad or (None if found == copper.PINNED else f'Copper {copper.PINNED} is not installed (found: {found})')
+    no_cad = None if importlib.util.find_spec('build123d') else 'build123d is not installed (the cad extra)'
     for item in items:
+        if 'cad' in item.keywords and no_cad:
+            item.add_marker(pytest.mark.skip(reason=no_cad))
         if 'copper' in item.keywords and no_copper:
             item.add_marker(pytest.mark.skip(reason=no_copper))
         elif 'kicad' in item.keywords and no_kicad:

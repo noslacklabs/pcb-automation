@@ -14,6 +14,8 @@ dependencies = []                   # standard library only; KiCad and Copper ar
 dev = ["pytest>=8"]
 # Copper is not on PyPI. This is the release wheel evaluated in docs/evaluation.md, pinned by hash.
 # Install it into an environment built on KiCad's Python (see README, "Setup").
+# The interference check's CAD kernel (OCCT through build123d), in the same environment or in [cad] python.
+cad = ["build123d==0.13.0"]
 copper = [
     "copper-kicad @ https://github.com/claynicholson/copper-kicad-mcp/releases/download/v1.1.0/copper_kicad-1.1.0-py3-none-any.whl#sha256=669b380e0923d0d5090a2a10b3fd530f93b57cedee29c97c98b230eb1485b79f",
 ]
@@ -36,4 +38,5 @@ addopts = "-ra"
 markers = [
     "kicad: needs KiCad 10 (kicad-cli); skipped when it is not configured",
     "copper: needs KiCad 10 and the pinned Copper wheel; skipped when either is missing",
+    "cad: needs build123d (the cad extra); skipped when it is missing",
 ]

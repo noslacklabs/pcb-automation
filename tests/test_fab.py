@@ -1,0 +1,87 @@
+"""The fab pack's own checks, on plain data. The pack of the real example board is tested in test_example_board.py."""
+
+from pcb_automation import fab
+
+BOM = '''"Comment","Designator","Footprint","LCSC Part #","Quantity"
+"1uF","C1,C2","Capacitor_SMD:C_0603_1608Metric","C15849","2"
+"USB-C","J1","Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12","C165948","1"
+"1.0uH","L1","Inductor_SMD:L_1210","","1"
+'''
+POS = '''Ref,Val,Package,PosX,PosY,Rot,Side
+"C1","1uF","C_0603_1608Metric",6.049999,15.362500,90.000000,top
+"C2","1uF","C_0603_1608Metric",6.049999,19.137501,-90.000000,top
+"J1","USB-C","USB_C_Receptacle_HRO_TYPE-C-31-M-12",19.000000,5.700000,0.000000,top
+"L1","1.0uH","L_1210",10.0,10.0,180.000000,bottom
+'''
+LAYERS = ['F.Cu', 'B.Cu', 'Edge.Cuts']
+WRITTEN = {'F.Cu': True, 'B.Cu': True, 'Edge.Cuts': True, 'PTH': True, 'NPTH': True}
+BOX = [2.45, 2.45, 35.55, 43.55]
+
+
+def pack(**changes):
+    args = {'layers': LAYERS, 'gerbers': dict(WRITTEN), 'bom': fab.parse_bom(BOM), 'cpl': fab.parse_pos(POS), 'box': BOX,
+            'step': 'board.step', 'consigned': ['L1']}
+    args.update(changes)
+    return fab.check(**args)
+
+
+def test_kicads_bom_and_placement_file_are_read():
+    bom, pos = fab.parse_bom(BOM), fab.parse_pos(POS)
+    assert bom[0] == {'comment': '1uF', 'refs': ['C1', 'C2'], 'footprint': 'Capacitor_SMD:C_0603_1608Metric',
+                      'lcsc': 'C15849', 'qty': 2}
+    assert bom[2]['lcsc'] == '' and [p['ref'] for p in pos] == ['C1', 'C2', 'J1', 'L1']
+    assert pos[2]['x'] == 19.0 and pos[2]['y'] == 5.7 and pos[3]['side'] == 'bottom'
+
+
+def test_the_cpl_has_jlcpcbs_columns_and_rotations_from_0_to_360():
+    lines = fab.jlc_cpl(fab.parse_pos(POS)).splitlines()
+    assert lines[0] == 'Designator,Mid X,Mid Y,Layer,Rotation'
+    assert lines[2] == 'C2,6.0500mm,19.1375mm,Top,270' and lines[4] == 'L1,10.0000mm,10.0000mm,Bottom,180'
+
+
+def test_a_complete_pack_passes():
+    result = pack()
+    assert result['ok'] and result['problems'] == [] and result['without_lcsc'] == ['L1']
+
+
+def test_the_references_without_a_model_are_read_from_kicads_step_export():
+    out = 'Could not add 3D model for J1.\nFile not found: x.step\nCould not add 3D model for U7.\nSTEP file created.'
+    assert fab.no_model(out) == ['J1', 'U7']
+
+
+# Mutation: each broken pack fails, and says why.
+def test_a_missing_or_empty_gerber_fails():
+    result = pack(gerbers={**WRITTEN, 'B.Cu': False})
+    assert not result['ok'] and 'B.Cu' in result['problems'][0]
+    assert not pack(gerbers={**WRITTEN, 'PTH': False})['ok']
+
+
+def test_a_part_in_the_bom_without_a_placement_fails():
+    result = pack(cpl=fab.parse_pos(POS)[:-1])
+    assert not result['ok'] and 'only in the BOM L1' in result['problems'][0]
+
+
+def test_placements_outside_the_outline_fail_as_when_the_drill_origin_is_missing():
+    on_the_page = [{**p, 'x': p['x'] + 100.0, 'y': p['y'] - 120.0} for p in fab.parse_pos(POS)]
+    result = pack(cpl=on_the_page)
+    assert not result['ok'] and result['outside_outline'] == ['C1', 'C2', 'J1', 'L1']
+
+
+def test_a_board_that_is_off_as_a_whole_fails_against_the_constraints_outline():
+    """Without a drill origin the outline and the parts move together, so they agree with each other."""
+    parts = [{**p, 'x': p['x'] + 100.0, 'y': p['y'] - 120.0} for p in fab.parse_pos(POS)]
+    box = [102.45, -117.55, 135.55, -76.45]
+    assert pack(cpl=parts, box=box)['ok']                                    # all that the board alone can show
+    result = pack(cpl=parts, box=box, outline=[2.5, 2.5, 35.5, 43.5])
+    assert not result['ok'] and 'the constraints put it at' in result['problems'][0]
+    assert result['outside_outline'] == ['C1', 'C2', 'J1', 'L1']
+    assert pack(outline=[2.5, 2.5, 35.5, 43.5])['ok']                        # half the edge line's width is no difference
+
+
+def test_a_bom_line_without_an_lcsc_number_fails_unless_the_part_is_consigned():
+    result = pack(consigned=[])
+    assert not result['ok'] and result['problems'] == ['BOM lines without an LCSC number: L1']
+
+
+def test_no_step_fails():
+    assert pack(step=None)['problems'] == ['no board STEP']

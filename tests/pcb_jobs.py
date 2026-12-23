@@ -270,3 +270,20 @@ def plane_with_hole(pcb, fill_in_memory=False):
     again = pcbnew.LoadBoard(str(pcb))
     zone = next(z for z in again.Zones() if not z.GetIsRuleArea())
     return {'filled': bool(zone.IsFilled()), 'area_mm2': round(zone.GetFilledArea() / 1e12, 1)}
+
+
+def outline_frame(pcb, y_up):
+    """What the fab stage reads from a board whose outline was laid in a frame with Y up or down."""
+    from pcb_automation import fab
+    board = Board.new(pcb, {}, Frame((100.0, 120.0), y_up=y_up))
+    board.setup(layers=2)
+    board.outline([(2, 3), (32, 3), (32, 23), (2, 23)])
+    board.save()
+    return fab._board_frame(pcb)
+
+
+def clear_drill_origin(pcb):
+    """Mutation: the board's drill origin back at the page origin, as on a board built without the mechanics."""
+    b = pcbnew.LoadBoard(str(pcb))
+    b.GetDesignSettings().SetAuxOrigin(pcbnew.VECTOR2I(0, 0))
+    pcbnew.SaveBoard(str(pcb), b)

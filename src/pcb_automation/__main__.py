@@ -1,14 +1,14 @@
-"""`pcba`: `doctor` shows what this machine has; `parity` compares a schematic with its declared netlist;
-`drc` is KiCad's verdict on a board.
-
-The pipeline command comes in phase 4.
+"""`pcba`: `build` runs a board script through every stage and stops at the first failed gate; `bench`
+routes the same boards with every engine; `doctor` shows what this machine has; `parity` compares a
+schematic with its declared netlist; `drc` is KiCad's verdict on a board; `part` and `parts` look up a
+symbol's pins and the fab's parts table when declaring a part.
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, config, copper, freerouting, kicad, parity
+from . import __version__, config, copper, freerouting, kicad, parity, pipeline
 
 
 def doctor():
@@ -37,8 +37,48 @@ def doctor():
         print(f'Freerouting    {jar}  (Java: {java})')
     except config.ConfigError as error:
         print(f'Freerouting    not configured: {error}  (optional: the second routing engine)')
+    try:
+        print(f'CAD Python     {config.cad_python()}')
+    except config.ConfigError as error:
+        print(f'CAD Python     missing: {error}  (the interference stage needs it)')
     print(f'scratch        {config.scratch_dir()}')
     return 0 if ok else 1
+
+
+def build(script, stages=None, engine=None, out=None, redraw=True):
+    """Exit code 0 when every stage passed its gate."""
+    report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw)
+    print(pipeline.summary(report))
+    print(f"report: {Path(report['project']) / pipeline.SUMMARY}")
+    return 0 if report['ok'] else 1
+
+
+def part(lib_id, footprint=None):
+    from . import library
+    try:
+        print('\n'.join(library.describe(lib_id, footprint)))
+    except (library.LibraryError, kicad.KiCadError) as error:
+        print(error)
+        return 1
+    return 0
+
+
+def parts_table(spec):
+    from . import library
+    found = library.search(spec)
+    if not found:
+        print(f'nothing in the bundled JLCPCB table matches {spec!r} (offline; it holds Basic and some other parts)')
+        return 1
+    for r in found:
+        print(f"{r['lcsc']:<10} {r['class']:<9} {r['package']:<12} {r['mpn']:<24} {r['description']}")
+    return 0
+
+
+def bench(scripts, engines, out=None, reuse_layout=False):
+    from . import bench as bench_
+    report = bench_.run(scripts, engines, out, reuse_layout)
+    print(bench_.summary(report))
+    return 0 if all(b.get('rows') for b in report['boards']) else 1
 
 
 def check_drc(board, with_parity=True):
@@ -80,9 +120,28 @@ def check_parity(schematic, expected=None, mutation=False):
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")      # a Windows console cannot show every character
     parser = argparse.ArgumentParser(prog='pcba', description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('doctor', help='show the tools this machine has')
+    p = commands.add_parser('build', help='run a board script through the pipeline, stopping at the first failed gate')
+    p.add_argument('script', help="the board's Python script (examples/usb_led/board.py)")
+    p.add_argument('--stage', action='append', choices=pipeline.STAGES,
+                   help='run only this stage (repeatable); it starts from what the earlier stages left')
+    p.add_argument('--engine', help="routing engine(s): copper, freerouting, freerouting+copper (default: the board's ROUTE)")
+    p.add_argument('--out', help='parent folder of the project (default: the scratch folder)')
+    p.add_argument('--no-redraw', action='store_true', help="skip Copper's schematic redraw")
+    p = commands.add_parser('part', help="a symbol's pin numbers and names from KiCad's library, against a footprint")
+    p.add_argument('lib_id', help='Library:Symbol, e.g. Regulator_Linear:AP2112K-3.3')
+    p.add_argument('--footprint', help='Library:Footprint whose pads the pins must have')
+    p = commands.add_parser('parts', help="search the bundled JLCPCB table (offline) for a part")
+    p.add_argument('spec', help='"10k 0603", "100nF 0603", "red LED 0603", an MPN')
+    p = commands.add_parser('bench', help='route the same boards with every engine and compare')
+    p.add_argument('scripts', nargs='+', help='board scripts')
+    p.add_argument('--engines', default='copper,freerouting,freerouting+copper', help='comma-separated')
+    p.add_argument('--out', help='folder for the copies and bench.md (default: <scratch>/bench)')
+    p.add_argument('--reuse-layout', action='store_true', help='take the unrouted board an earlier build left')
     p = commands.add_parser('parity', help="compare KiCad's netlist of a schematic with the declared netlist")
     p.add_argument('schematic', help='the root .kicad_sch')
     p.add_argument('expected', nargs='?', help='expected_nets.json (default: next to the schematic)')
@@ -93,12 +152,20 @@ def main(argv=None):
     p.add_argument('--no-parity', action='store_true', help='do not compare the board with its schematic')
     args = parser.parse_args(argv)
     try:
+        if args.command == 'build':
+            return build(args.script, args.stage, args.engine, args.out, not args.no_redraw)
+        if args.command == 'part':
+            return part(args.lib_id, args.footprint)
+        if args.command == 'parts':
+            return parts_table(args.spec)
+        if args.command == 'bench':
+            return bench(args.scripts, args.engines.split(','), args.out, args.reuse_layout)
         if args.command == 'parity':
             return check_parity(args.schematic, args.expected, args.mutation)
         if args.command == 'drc':
             return check_drc(args.board, not args.no_parity)
         return doctor()
-    except (config.ConfigError, kicad.KiCadError) as error:
+    except (config.ConfigError, kicad.KiCadError, pipeline.PipelineError) as error:
         print(error)
         return 2
 

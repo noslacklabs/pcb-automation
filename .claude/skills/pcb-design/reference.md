@@ -1,0 +1,100 @@
+# pcb-automation reference
+
+## Intent (`pcb_automation.intent`)
+
+```python
+d = Design('name', title='...')            # name: the project folder and file names
+d.rail('GND', '+3V3')                       # supply nets, drawn with power symbols, joined on every sheet
+s = d.sheet('Power', 'power.kicad_sch', 'USB-C input and 3.3 V')   # optional hierarchy; then parts go on sheets
+s.part('U1', 'Regulator_Linear:AP2112K-3.3', 'AP2112K-3.3', 'Package_TO_SOT_SMD:SOT-23-5',
+       {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C23380830')
+s.block('LED1', led, drive='LED1')          # led(b, drive): b.part(b.ref('R'), ...), b.net('A') -> 'LED1_A'
+d.not_assembled('J2')                       # DNP: out of BOM and CPL, still on the board and in the STEP
+d.consign('U9')                             # assembled from parts we send: in BOM and CPL without LCSC
+d.power_flag('VBUS', 'GND')                 # nets fed from outside (ERC)
+return d.validate()
+```
+
+- `part(ref, lib_id, value, footprint, pins, **fields)`: `pins` maps **every** pin number (as KiCad's symbol
+  numbers it: `pcba part`) to a net name or `None`. Fields become symbol fields (`LCSC`, `MPN`).
+- A net on one sheet is drawn with local labels, on several sheets with global labels, a rail with power
+  symbols. A design with sheets keeps all its parts on sheets.
+- Stock libraries only, unless `FILES` lists the project's own library folders and tables.
+
+## Mechanics (`enclosure.py` → `constraints.json`)
+
+```python
+{'units': 'mm', 'frame': {'origin': [100, 100], 'y': 'up'}, 'thickness': 1.6,
+ 'outline': [[x, y], ...],                                   # the board edge, in the enclosure frame
+ 'holes': [{'ref': 'H1', 'at': [x, y], 'footprint': 'MountingHole:MountingHole_2.2mm_M2'}],
+ 'fixed': [{'ref': 'J1', 'at': [x, y], 'rot': 0, 'anchor': 'origin',          # origin | center | ll | pad:N
+            'check': [{'pad': 'A6', 'at': [x, y]}]}],                         # where a pad must land
+ 'keepouts': [{'name': '...', 'rect': [x0, y0, x1, y1], 'no': ['footprints'], 'layers': ['F.Cu']}]}
+```
+
+`frame.origin` is where the enclosure's corner sits on the KiCad page; it becomes the drill origin, so
+every fab file and the STEP are in the enclosure's frame. A fixed part is locked: `layout()` cannot move it.
+
+`model(board, **params)` returns `{'items': [(label, shape)], 'allowed': [(a, b)], 'stand_ins': [refs]}`:
+
+- `board.items(z=PCB_Z)`: the board body and one body per part, labelled `'<ref> <value>'`, moved so that
+  the board's bottom face is at `z`.
+- `board.parts` `{ref: shape}`, `board.rows` (KiCad's placement file: `Ref`, `PosX`, `PosY`, `Rot`),
+  `board.assembled()` (refs in the CPL).
+- A part the fab report lists under `no_model` needs a body of your own, placed from `board.rows` (see
+  `examples/usb_led/enclosure.py`, `receptacle()`), and its ref in `stand_ins`.
+- `allowed`: pairs that meet by design (a light pipe in its lid hole). A pair is skipped when one label
+  contains `a` and the other `b`.
+
+## Layout (`layout(board)`, runs in KiCad's Python)
+
+Positions are mm in the enclosure frame.
+
+| Call | Does |
+|---|---|
+| `board.put(ref, x, y, rot=0, at='center')` | place a part; `at`: `center`, `origin`, `ll`, `pad:N` |
+| `board.place_near(ref, x, y, rots=(0, 90), gap=0.4)` | the nearest free spot to a point (a pin: `*board.pad_xy(ref, pin)`) |
+| `board.pad_xy(ref, pin)` | a pad's position |
+| `board.occ[ref]` | a placed part's box `(x0, y0, x1, y1)` |
+| `board.blocked.append((x0, y0, x1, y1))` | keep the packer out of an area (a corridor for a pair) |
+| `recipes.usb_c_crossover(board, 'J1')` | joins the receptacle's two D+ and two D- pads (rotation 0 or 180 only); returns where to go on, below |
+| `recipes.lay(board, net, [p0, p1, ...], layer='F.Cu', width=0.2)` | a locked track, only if it clears every other net |
+| `recipes.via(board, net, (x, y), d=0.6, hole=0.3)` | a locked via |
+| `recipes.kelvin_pair(board, shunt, (pad, pad), amp, (pin, pin))` | the sense pair of a four-terminal shunt |
+| `recipes.stub_via(board, ref, pad)` | a via under a part's body for a boxed-in pin |
+| `board.hand_laid = ['USB_DP', 'USB_DM']` | nets laid in full: the router's copper on them is removed |
+
+`usb_c_crossover` returns a dict. Both nets still have to be taken on to the MCU, from these points (enclosure frame):
+
+- `dp_net`, `dm_net`: the two nets' names as the board has them, for `lay` and `hand_laid`;
+- `dp_ends`: the two ends of the D+ bar, and `dp` its middle: go on from there on `F.Cu`;
+- `dm_via`: where D- comes out, through a via: go on from there on `B.Cu`;
+- `inward`: `(0, 1)` or `(0, -1)`, the direction from the receptacle into the board.
+
+A recipe that does not fit raises `RecipeError` (the layout stage fails) rather than leaving the net
+to the router. `examples/usb_led/board.py` lays a USB pair from a receptacle to an MCU.
+
+## What else a board script may define
+
+| Name | Example | Used by |
+|---|---|---|
+| `SETUP` | `{'layers': 2, 'rules': {...}, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
+| `ROUTE` | `{'engine': 'copper', 'ground': {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': 5.0, 'pads': 'solid_smd'}, 'gap_track': (0.2, 0.15)}`; also `passes`, `budget` (s), `time_limit` (s), `attempts` | route |
+| `FAB_REFS` | `['Resistor_SMD:*']`: references on the silkscreen only where they fit | layout |
+| `FILES`, `DRU`, `check_schematic(design, report)` | project libraries, custom rules, an extra schematic gate | schematic, layout |
+| `OUTPUT` | `'boards'`: the build goes to `<scratch>/boards/<design name>` | all |
+
+Engines: `copper` (Copper's router, seconds on a small board), `freerouting` (Freerouting 1.9, slower,
+finishes dense boards), `freerouting+copper` (Copper's router on what Freerouting left).
+
+## Look-ups
+
+```
+pcba part MCU_ST_STM32F0:STM32F042F6Px --footprint Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm
+pcba parts "100nF 0603"
+pcba drc <board.kicad_pcb>          KiCad's DRC with parity on any board, with what fails
+pcba parity <root.kicad_sch>        KiCad's netlist against expected_nets.json, pin by pin
+```
+
+KiCad's stock symbols: `<KiCad>/share/kicad/symbols/<Library>.kicad_sym`; footprints:
+`<KiCad>/share/kicad/footprints/<Library>.pretty/`. `pcba doctor` shows where KiCad is.

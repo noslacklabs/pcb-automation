@@ -64,10 +64,11 @@ def test_a_changed_description_no_longer_matches_ic_testers_netlist(ict, design)
         part.pins.update(old)
 
 
-def test_every_part_without_an_lcsc_number_is_declared_as_not_assembled(design):
+def test_every_part_without_an_lcsc_number_is_consigned_or_not_assembled(design):
     bare = sorted(ref for ref, p in design.parts.items() if 'LCSC' not in p.fields)
-    assert bare == sorted(design.unassembled) and len(bare) == 22
-    assert {ref.rstrip('0123456789') for ref in bare} == {'H', 'TP', 'L', 'U'}       # holes, test pads, L1 and U20
+    assert bare == sorted(design.unassembled + design.consigned) and len(bare) == 22
+    assert design.consigned == ['L1', 'U20']                                           # fitted from parts we send
+    assert {ref.rstrip('0123456789') for ref in design.unassembled} == {'H', 'TP'}    # holes and test pads: DNP
 
 
 def test_one_batch_of_ops_per_sheet(design):
@@ -96,10 +97,10 @@ def test_the_constraints_come_from_the_enclosure_model_and_fit_the_board(ict):
 
 
 def test_rules_and_net_classes_are_ic_testers(ict):
-    stack, dru, rules = ict.setup()
+    stack, dru = ict.setup(), ict.dru()
     assert stack['layers'] == 4 and stack['planes'] == ['In1.Cu'] and stack['layer_names']['In1.Cu'] == 'In1.GND'
     assert stack['netclasses']['Default'][0] == 0.15 and stack['netclasses']['Power'][0] == 0.3
-    assert stack['class_nets']['GND'] == 'Power' and rules['copper_edge'] == 0.4
+    assert stack['class_nets']['GND'] == 'Power' and stack['rules']['copper_edge'] == 0.4
     assert dru.startswith('(version 1)') and 'Buck-boost power stage' in dru
 
 
@@ -108,6 +109,7 @@ def test_reading_the_checkout_leaves_it_untouched(ict, design):
     repo = _repo()
     ict.constraints()
     ict.setup()
+    ict.dru()
     assert not (repo / 'hardware' / 'gen' / '__pycache__').exists()
     status = _git_status(repo)
     if status is None:

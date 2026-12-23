@@ -1,4 +1,5 @@
-"""Run a function in KiCad's own Python, the one that has `pcbnew`, as a separate process.
+"""Run a function in KiCad's own Python, the one that has `pcbnew`, as a separate process (or in another
+Python: the CAD jobs run in one that has build123d).
 
     worker.call('pcb_automation.layout:_build', pcb='board.kicad_pcb', ...)
     worker.call('examples/usb_led/board.py:layout', ...)
@@ -22,7 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import config
+from . import NO_WINDOW, config
 
 SRC = Path(__file__).resolve().parents[1]
 
@@ -54,7 +55,7 @@ def kill_tree(pid):
     """Stop a process and its children (a router started by the worker must not outlive it)."""
     if os.name == 'nt':
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True,
-                       stdin=subprocess.DEVNULL)     # no inherited stdin: it may be closed (test runners)
+                       stdin=subprocess.DEVNULL, **NO_WINDOW)    # no inherited stdin: it may be closed (test runners)
     else:
         import signal
         try:
@@ -63,13 +64,13 @@ def kill_tree(pid):
             pass
 
 
-def call(target, *, log=None, timeout=None, env=None, **kwargs):
-    """Call `target(**kwargs)` in KiCad's Python and return its result.
+def call(target, *, log=None, timeout=None, env=None, python=None, **kwargs):
+    """Call `target(**kwargs)` in KiCad's Python (or in `python`) and return its result.
 
     Everything the function prints goes to `log` (a file, appended) or is kept for the error message.
     After `timeout` seconds the process and its children are stopped and WorkerError is raised.
     """
-    python = config.kicad_python()
+    python = python or config.kicad_python()
     environ = {**os.environ, **(env or {}), 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1',
                'PYTHONPATH': os.pathsep.join(filter(None, [str(SRC), os.environ.get('PYTHONPATH')]))}
     # After a time-out on Windows the stopped interpreter (a child of the venv's launcher) can hold the
@@ -83,7 +84,7 @@ def call(target, *, log=None, timeout=None, env=None, **kwargs):
                 out.write(f'--- {time.strftime("%Y-%m-%d %H:%M:%S")} {target}\n')
                 out.flush()
             start = out.tell()
-            group = {} if os.name == 'nt' else {'start_new_session': True}
+            group = dict(NO_WINDOW) if os.name == 'nt' else {'start_new_session': True}
             p = subprocess.Popen([str(python), '-m', 'pcb_automation.worker', str(job)], stdout=out, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, env=environ, **group)
             try:

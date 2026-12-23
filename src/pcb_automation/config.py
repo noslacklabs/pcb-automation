@@ -11,7 +11,7 @@ from pathlib import Path
 
 ENV = {('kicad', 'bin'): 'KICAD_BIN', ('ic_tester', 'repo'): 'IC_TESTER_REPO',
        ('freerouting', 'jar'): 'FREEROUTING_JAR', ('freerouting', 'java'): 'FREEROUTING_JAVA',
-       ('scratch', 'dir'): 'PCBA_SCRATCH'}
+       ('scratch', 'dir'): 'PCBA_SCRATCH', ('cad', 'python'): 'PCBA_CAD_PYTHON'}
 
 
 class ConfigError(RuntimeError):
@@ -77,6 +77,21 @@ def kicad_python():
     if not found:
         raise ConfigError(f'no Python with pcbnew: none next to kicad-cli in {folder}')
     return Path(found)
+
+
+def cad_python():
+    """A Python with build123d for the CAD jobs: [cad] python, else the running one when it has build123d."""
+    import importlib.util
+    import sys
+    named = setting('cad', 'python')
+    if named:
+        if not Path(named).is_file():
+            raise ConfigError(f'[cad] python names {named}, which does not exist')
+        return Path(named)
+    if importlib.util.find_spec('build123d') is not None:
+        return Path(sys.executable)
+    raise ConfigError('no Python with build123d: install the "cad" extra (README, "Setup") or set [cad] python '
+                      f'in local.toml or {ENV[("cad", "python")]}')
 
 
 def scratch_dir():

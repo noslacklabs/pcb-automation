@@ -27,6 +27,15 @@ def job(name, tmp_path, **kwargs):
     return worker.call(f'{JOBS}:{name}', pcb=str(tmp_path / 'board.kicad_pcb'), **kwargs)
 
 
+@pytest.mark.parametrize('y, box', [('up', [2, 3, 32, 23]), ('down', [2, -23, 32, -3])])
+def test_the_outline_box_of_the_constraints_is_the_boards_from_its_drill_origin(tmp_path, y, box):
+    """The fab gate compares the two; KiCad's exports have Y up from the drill origin in both cases."""
+    c = {'frame': {'origin': [100, 120], 'y': y}, 'outline': [[2, 3], [32, 3], [32, 23], [2, 23]]}
+    assert mech.outline_box(c) == box
+    on_board = job('outline_frame', tmp_path, y_up=y == 'up')
+    assert on_board['drill_origin'] == [100, 120] and on_board['outline_box'] == pytest.approx(box, abs=0.051)
+
+
 # ---------------------------------------------------------------------------------- worker
 def test_the_worker_runs_a_function_in_kicads_python_and_returns_its_result(tmp_path):
     out = worker.call(f'{JOBS}:echo', a=1, b=['x', 2.5], c={'k': None})

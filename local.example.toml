@@ -15,6 +15,11 @@ repo = ""
 jar = ""
 java = ""
 
+[cad]
+# A Python with build123d, for the interference check. Default: the running Python, if it has
+# build123d (the "cad" extra).                                           env: PCBA_CAD_PYTHON
+python = ""
+
 [scratch]
 # Where scratch copies, logs and results go (relative to the repo root). env: PCBA_SCRATCH
 dir = ".scratch"

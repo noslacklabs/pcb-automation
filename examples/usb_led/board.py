@@ -11,12 +11,17 @@ Every pin of every part is named here: a net, or None for a pin left open on pur
 
 The board: two layers, 33 x 41 mm. `constraints.json` (written by enclosure.py) fixes the outline,
 the screw holes, the receptacle, the SWD header and the three LEDs; `layout()` places the rest and
-lays the USB pair by hand before the router runs.
+lays the USB pair by hand before the router runs. enclosure.py also has the enclosure's solids,
+which the interference stage checks the board STEP against.
 
-    python examples/usb_led/board.py              schematic, board and routing into the scratch folder
+    python -m pcb_automation build examples/usb_led/board.py     every stage, stopping at the first failed gate
+    python examples/usb_led/board.py              the same
     python examples/usb_led/board.py --schematic  the schematic stage only: ERC, parity, parts
     python examples/usb_led/board.py --engine freerouting    route with Freerouting instead of Copper's router
     python examples/usb_led/board.py --expected   rewrite examples/usb_led/expected_nets.json
+
+This file is also the template for a new board: the names the pipeline reads are listed in
+pcb_automation/pipeline.py, and the skill (.claude/skills/pcb-design/SKILL.md) walks through them.
 """
 
 import json
@@ -156,30 +161,28 @@ def layout(board):
                          'dm_from_crossover_mm': round(dm_mm, 2)}}
 
 
-def build(parent=None, engine='copper', schematic_only=False, redraw=True):
-    """Schematic, layout and routing of the example, each judged by KiCad. Returns the report."""
-    from pcb_automation import config, layout as layout_stage, route, schematic
-    report = {'schematic': schematic.build(design(), parent or config.scratch_dir() / 'examples', redraw=redraw)}
-    report['ok'] = report['schematic']['ok']
-    if schematic_only or not report['ok']:
-        return report
-    sch = Path(report['schematic']['project']) / report['schematic']['schematic']
-    report['layout'] = layout_stage.build(sch, HERE / 'constraints.json', script=f'{Path(__file__).resolve()}:layout',
-                                          setup=SETUP, fab_refs=FAB_REFS)
-    report['ok'] = report['layout']['ok']
-    if not report['ok']:
-        return report
-    report['route'] = route.route(report['layout']['pcb'], engine=engine, ground=GROUND, gap_track=(0.2, 0.15))
-    report['ok'] = report['route']['ok']
-    return report
+# ---------------------------------------------------------------------------------- what the pipeline reads
+CONSTRAINTS = 'constraints.json'      # written by enclosure.py
+ROUTE = {'engine': 'copper', 'ground': GROUND, 'gap_track': (0.2, 0.15)}
+MODEL = 'enclosure.py:model'          # the enclosure's solids, for the interference stage
+OUTPUT = 'examples'                   # <scratch>/examples/usb_led
+
+
+def build(parent=None, engine=None, schematic_only=False, redraw=True):
+    """Every stage of the pipeline on this board; returns {stage: report, ..., 'ok'}."""
+    from pcb_automation import pipeline
+    report = pipeline.run(__file__, out=parent, stages=['schematic'] if schematic_only else None, engine=engine,
+                          redraw=redraw)
+    return {**report['stages'], 'ok': report['ok'], 'pipeline': report}
 
 
 if __name__ == '__main__':
+    from pcb_automation import pipeline
     args = sys.argv[1:]
     if '--expected' in args:
         design().write_expected(HERE / 'expected_nets.json')
         sys.exit(0)
-    engine = args[args.index('--engine') + 1] if '--engine' in args else 'copper'
+    engine = args[args.index('--engine') + 1] if '--engine' in args else None
     report = build(engine=engine, schematic_only='--schematic' in args)
-    print(json.dumps(report, indent=1))
+    print(pipeline.summary(report['pipeline']))
     sys.exit(0 if report['ok'] else 1)

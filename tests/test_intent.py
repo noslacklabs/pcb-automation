@@ -207,3 +207,26 @@ def test_a_rail_or_an_unassembled_part_that_is_not_declared_is_refused():
     d.not_assembled('J7')
     with pytest.raises(IntentError, match='J7'):
         d.validate()
+    d = two_sheets()
+    d.consign('J7')
+    with pytest.raises(IntentError, match='consign names undeclared parts: J7'):
+        d.validate()
+
+
+def test_a_part_not_assembled_is_placed_as_dnp_and_a_consigned_part_is_not():
+    d = two_sheets()
+    first, second = list(d.parts)[:2]
+    d.not_assembled(first)
+    d.consign(second)
+    places = {op['ref']: op for _, ops in d.sheet_ops() for op in ops if op['op'] == 'place'}
+    assert places[first].get('dnp') is True
+    assert 'dnp' not in places[second] and not any(op.get('dnp') for ref, op in places.items() if ref != first)
+
+
+def test_a_part_cannot_be_both_consigned_and_not_assembled():
+    d = two_sheets()
+    ref = list(d.parts)[0]
+    d.not_assembled(ref)
+    d.consign(ref)
+    with pytest.raises(IntentError, match=f'both not assembled and consigned: {ref}'):
+        d.validate()

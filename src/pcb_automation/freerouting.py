@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config
+from . import NO_WINDOW, config
 
 
 class FreeroutingError(RuntimeError):
@@ -169,7 +169,8 @@ def run(dsn, ses, passes=30, log=None, hidden=True):
     on_own_desktop = code is not None
     if code is None:
         with open(log, 'w', encoding='utf-8') as out:
-            code = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=str(dsn.parent)).returncode
+            code = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=str(dsn.parent),
+                                  **NO_WINDOW).returncode
     if own.exists():
         log.write_text(own.read_text(encoding='utf-8', errors='replace'), encoding='utf-8')
     if code or not ses.exists():

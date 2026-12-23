@@ -12,7 +12,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import config
+from . import NO_WINDOW, config
 
 
 class KiCadError(RuntimeError):
@@ -22,7 +22,8 @@ class KiCadError(RuntimeError):
 def run(*args, ok=(0,), env=None):
     """Run kicad-cli. Any exit code outside `ok` raises KiCadError with kicad-cli's own output."""
     r = subprocess.run([str(config.kicad_cli()), *map(str, args)], capture_output=True, text=True, env=env,
-                       stdin=subprocess.DEVNULL)     # no inherited stdin: it may be closed (services, test runners)
+                       stdin=subprocess.DEVNULL,     # no inherited stdin: it may be closed (services, test runners)
+                       **NO_WINDOW)
     if r.returncode not in ok:
         raise KiCadError(f'kicad-cli {" ".join(map(str, args[:3]))} failed ({r.returncode}):\n{r.stdout}\n{r.stderr}')
     return r
@@ -80,8 +81,12 @@ def drc_report(pcb, parity=True, refill=False, save=False):
 
 
 def drc(pcb, parity=True, refill=False):
-    """KiCad's DRC on a board, all severities, with schematic parity unless `parity=False`."""
-    return parse_drc(drc_report(pcb, parity, refill))
+    """KiCad's DRC on a board, all severities, with schematic parity unless `parity=False`.
+
+    The counts of parse_drc, and 'lines': what fails, in KiCad's words (the first ten of each kind).
+    """
+    report = drc_report(pcb, parity, refill)
+    return {**parse_drc(report), 'lines': describe_drc(report, limit=10)}
 
 
 def describe_drc(report, limit=30):
@@ -154,8 +159,21 @@ def parse_board_parts(root):
     for net in root.iter('net'):
         for node in net.iter('node'):
             if node.get('ref') in parts:
-                parts[node.get('ref')]['pins'][node.get('pin')] = net.get('name', '')
+                parts[node.get('ref')]['pins'][node.get('pin')] = board_net(net.get('name', ''))
     return parts
+
+
+def board_net(name):
+    """The name KiCad gives a netlist net on the board.
+
+    The netlist writes an open pin's net with the pin's name as it is, 'unconnected-(J1-SWO/TDO-Pad6)';
+    on the board KiCad escapes the '/' (it separates sheets in a net name), and the schematic-parity
+    check reports the plain spelling as a different net. Other nets keep their '/': there it is
+    the sheet path.
+    """
+    if name.startswith('unconnected-(') and name.endswith(')'):
+        return 'unconnected-(' + name[len('unconnected-('):-1].replace('/', '{slash}') + ')'
+    return name
 
 
 def board_parts(sch):

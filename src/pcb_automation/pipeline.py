@@ -1,0 +1,354 @@
+"""Pipeline: one command from a board script to a checked board, stopping at the first failed gate.
+
+    pcba build examples/usb_led/board.py
+    report = pipeline.run('examples/usb_led/board.py')
+
+Stages, in order, each with its own gate (judged by KiCad, or by the CAD kernel for the last):
+
+    schematic     intent -> Copper ops -> .kicad_sch; ERC, parity, parts (schematic.py)
+    layout        mechanics, placement, hand-laid copper; DRC and schematic parity (layout.py)
+    route         router(s), finish; DRC with parity, locked copper, planes (route.py)
+    fab           gerbers, drill, BOM, CPL, board STEP in the enclosure frame (fab.py)
+    interference  the board STEP inside the enclosure's CAD model (interference.py)
+
+The report goes to `<project>/pipeline.json` (every stage's full report) and `<project>/report.md`
+(one screen). A later stage can be run on its own (`stages=['route']`): it starts from what the
+earlier stages left in the project folder.
+
+A board script is a Python file that defines (names in capitals may also be functions of the same
+name in lower case, called without arguments):
+
+    design()                  the Design (intent.py)                                   required
+    FILES                     the project's own libraries, copied into the project     optional
+    check_schematic(design, report)   an extra schematic gate: returns {'ok': ...}     optional
+    CONSTRAINTS               the constraints file (a path next to the script) or dict  layout
+    layout(board)             places the parts and lays the recipes (layout.py)        layout
+    SETUP, DRU, FAB_REFS      Board.setup arguments, custom rules, refs kept off silk  optional
+    ROUTE                     route.route arguments, plus 'attempts'                   optional
+    MODEL                     'file.py:function', the CAD model (interference.py)      optional
+    OUTPUT                    folder under the scratch folder (default 'builds')       optional
+
+Without MODEL the interference stage is reported as not checked, and the build does not fail on it.
+"""
+
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import __version__, config
+
+STAGES = ('schematic', 'layout', 'route', 'fab', 'interference')
+REPORT, SUMMARY = 'pipeline.json', 'report.md'
+
+
+class PipelineError(RuntimeError):
+    pass
+
+
+def load(script):
+    """Import a board script as a module (scripts are files, not a package)."""
+    path = Path(script).resolve()
+    if not path.is_file():
+        raise PipelineError(f'no board script at {path}')
+    key = f'_pcba_board_{path.stem}_{abs(hash(str(path)))}'
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[key] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _get(module, name, default=None):
+    """`NAME` of the script, or the value of its function `name()`."""
+    if hasattr(module, name.upper()):
+        return getattr(module, name.upper())
+    if callable(getattr(module, name.lower(), None)):
+        return getattr(module, name.lower())()
+    return default
+
+
+class Board:
+    """A board script and where its build goes."""
+
+    def __init__(self, script, out=None):
+        self.script = Path(script).resolve()
+        self.m = load(self.script)
+        if not callable(getattr(self.m, 'design', None)):
+            raise PipelineError(f'{self.script.name} defines no design()')
+        self._design = None
+        self.parent = Path(out).resolve() if out else config.scratch_dir() / _get(self.m, 'output', 'builds')
+
+    @property
+    def design(self):
+        if self._design is None:
+            self._design = self.m.design()
+        return self._design
+
+    @property
+    def name(self):
+        return self.design.name
+
+    @property
+    def project(self):
+        return self.parent / self.name
+
+    @property
+    def sch(self):
+        return self.project / f'{self.name}.kicad_sch'
+
+    @property
+    def pcb(self):
+        return self.project / f'{self.name}.kicad_pcb'
+
+    def constraints(self):
+        c = _get(self.m, 'constraints')
+        if c is None:
+            raise PipelineError(f'{self.script.name} defines no CONSTRAINTS (the layout stage needs them)')
+        return c if isinstance(c, dict) else self.script.parent / c
+
+    def outline_box(self):
+        """Where the constraints put the board, for the fab and interference gates (mech.outline_box)."""
+        from . import mech
+        c = self.constraints()
+        return mech.outline_box(c if isinstance(c, dict) else mech.load(c))
+
+    def target(self, name):
+        """'file.py:function' with the file relative to the script's folder, or a function of the script."""
+        value = _get(self.m, name)
+        if value is None:
+            return None
+        where, _, func = value.rpartition(':')
+        if not where:
+            return f'{self.script}:{func}'
+        return f'{(self.script.parent / where).resolve()}:{func}' if where.endswith('.py') else value
+
+
+# ---------------------------------------------------------------------------------- stages
+def _schematic(b, done, redraw=True, **_):
+    from . import schematic
+    report = schematic.build(b.design, b.parent, redraw=redraw, files=[Path(f) for f in _get(b.m, 'files', [])])
+    extra = getattr(b.m, 'check_schematic', None)
+    if extra:
+        report['extra'] = extra(b.design, report)
+        report['ok'] = report['ok'] and report['extra']['ok']
+    return report
+
+
+def _layout(b, done, **_):
+    from . import layout
+    if not getattr(b.m, 'layout', None):
+        raise PipelineError(f'{b.script.name} defines no layout(board)')
+    return layout.build(b.sch, b.constraints(), script=f'{b.script}:layout', setup=_get(b.m, 'setup'),
+                        dru=_get(b.m, 'dru'), fab_refs=_get(b.m, 'fab_refs', ()), log=b.project / 'layout.log')
+
+
+def _route(b, done, engine=None, **_):
+    from . import route
+    opts = dict(_get(b.m, 'route', {}) or {})
+    attempts = max(1, int(opts.pop('attempts', 1)))
+    if engine:
+        opts['engine'] = engine.split('+') if isinstance(engine, str) else engine
+    tries = []
+    for n in range(attempts):
+        report = route.route(b.pcb, restart=True, **opts)
+        tries.append({k: report.get(k) for k in ('engine', 'ok', 'seconds', 'error')}
+                     | {'open': (report.get('drc') or {}).get('unrouted'), 'errors': (report.get('drc') or {}).get('errors')})
+        # another attempt only helps when the router left connections open; anything else is not luck
+        drc = report.get('drc') or {}
+        if report['ok'] or report.get('error') or drc.get('errors') or drc.get('parity') \
+                or not (report.get('locked_copper') or {}).get('survived', True):
+            break
+    report['attempts'] = tries
+    return report
+
+
+def _fab(b, done, **_):
+    from . import fab
+    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box())
+
+
+def _interference(b, done, **_):
+    from . import interference
+    model = b.target('model')
+    if not model:
+        return {'ok': True, 'checked': False, 'reason': f'{b.script.name} has no MODEL: nothing to check against'}
+    f = done.get('fab')
+    if not f or not f.get('files', {}).get('step'):
+        raise PipelineError('the interference stage needs the fab stage (board STEP and placement files)')
+    report = interference.check(f['files']['step'], f['files']['pos'], model, cpl=f['files']['cpl'],
+                                outline_box=b.outline_box(), no_model=f.get('no_model', []),
+                                log=b.project / 'interference.log')
+    report['checked'] = True
+    return report
+
+
+_RUN = {'schematic': _schematic, 'layout': _layout, 'route': _route, 'fab': _fab, 'interference': _interference}
+
+
+# ---------------------------------------------------------------------------------- the run
+def _versions():
+    from . import copper, freerouting, kicad
+    out = {'pcb-automation': __version__}
+    try:
+        out['kicad'] = kicad.version()
+    except Exception as error:          # the report says what was missing; the stage that needs it fails
+        out['kicad'] = f'missing: {error}'
+    out['copper'] = copper.installed_version()
+    try:
+        out['freerouting'] = str(freerouting.settings()[1].name)
+    except config.ConfigError:
+        out['freerouting'] = None
+    return out
+
+
+def run(script, out=None, stages=None, engine=None, redraw=True, write=True):
+    """Run the stages of a board script in order and stop at the first failed gate. Returns the report.
+
+    `stages`: a list of stage names, default all of them. A stage that is not the first one starts
+    from the project folder the earlier stages left. `engine` overrides ROUTE's engine
+    ('copper', 'freerouting', 'freerouting+copper').
+    """
+    b = Board(script, out)
+    stages = list(stages or STAGES)
+    unknown = [s for s in stages if s not in STAGES]
+    if unknown:
+        raise PipelineError(f'unknown stage {", ".join(unknown)}; stages: {", ".join(STAGES)}')
+    stages = [s for s in STAGES if s in stages]
+    earlier = {}
+    if stages[0] != STAGES[0] and (b.project / REPORT).is_file():     # only what comes before: the rest is redone
+        before = STAGES[:STAGES.index(stages[0])]
+        earlier = {k: v for k, v in json.loads((b.project / REPORT).read_text(encoding='utf-8')).get('stages', {}).items()
+                   if k in before}
+    report = {'board': b.name, 'script': str(b.script), 'project': str(b.project), 'started': time.strftime('%Y-%m-%d %H:%M'),
+              'versions': _versions(), 'stages': dict(earlier), 'ran': [], 'stopped_at': None}
+    t0 = time.time()
+    for stage in stages:
+        t1 = time.time()
+        try:
+            result = _RUN[stage](b, report['stages'], engine=engine, redraw=redraw)
+        except Exception as error:      # a stage that cannot run is a failed gate, with the reason
+            result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
+        result['stage_seconds'] = round(time.time() - t1, 1)
+        report['stages'][stage] = result
+        report['ran'].append(stage)
+        if write and b.project.is_dir():
+            _write(b, report)
+        if not result['ok']:
+            report['stopped_at'] = stage
+            break
+    report['seconds'] = round(time.time() - t0, 1)
+    report['ok'] = report['stopped_at'] is None and all(report['stages'][s]['ok'] for s in STAGES if s in report['stages'])
+    if write and b.project.is_dir():
+        _write(b, report)
+    return report
+
+
+def _write(b, report):
+    (b.project / REPORT).write_text(json.dumps(report, indent=1, default=str), encoding='utf-8')
+    (b.project / SUMMARY).write_text(summary(report), encoding='utf-8')
+
+
+# ---------------------------------------------------------------------------------- the short report
+def _line(stage, r):
+    """One line of numbers per stage."""
+    if 'error' in r and len(r) <= 3:
+        return r['error']
+    if stage == 'schematic':
+        erc, par, lcsc = r.get('erc', {}), r.get('parity', {}), r.get('lcsc', {})
+        text = (f"{r.get('parts')} parts, {r.get('nets')} nets; ERC {erc.get('errors')} errors, {erc.get('warnings')} warnings; "
+                f"parity {par.get('differences')} differences; LCSC {len(lcsc.get('verified', []))} verified, "
+                f"{len(lcsc.get('missing', []))} missing, {len(lcsc.get('mismatches', []))} mismatches")
+        if r.get('tidy'):
+            kept = sum(t['netlist_identical'] for t in r['tidy'])
+            text += f"; redraw {kept}/{len(r['tidy'])} sheets with the netlist unchanged"
+        if 'extra' in r:
+            text += f"; extra check {'passed' if r['extra']['ok'] else 'FAILED'}"
+        return text
+    if stage == 'layout':
+        d = r.get('drc', {})
+        return (f"{r.get('footprints')} footprints, {len(r.get('unplaced', []))} unplaced, {len(r.get('problems', []))} problems; "
+                f"DRC {d.get('errors')} errors, {d.get('parity')} parity differences, {d.get('unrouted')} connections open")
+    if stage == 'route':
+        d, s, lc = r.get('drc', {}), r.get('stats', {}), r.get('locked_copper', {})
+        text = (f"{r.get('engine')}: DRC {d.get('errors')} errors, {d.get('unrouted')} open, {d.get('parity')} parity "
+                f"differences, {d.get('warnings')} warnings; {s.get('track_mm')} mm of track, {s.get('vias')} vias; locked copper "
+                f"{lc.get('before')} -> {lc.get('after')}; {(r.get('tracks_on_plane_layers') or {}).get('segments')} tracks on planes")
+        if len(r.get('attempts', [])) > 1:
+            text += f"; {len(r['attempts'])} attempts"
+        return text + (f"; {r['error']}" if r.get('error') else '')
+    if stage == 'fab':
+        return (f"{r.get('gerber_files')} gerber and drill files, {r.get('bom_lines')} BOM lines, {r.get('placed')} placed parts, "
+                f"{len(r.get('without_lcsc', []))} without LCSC (consigned), {len(r.get('no_model', []))} without a 3D model")
+    if stage == 'interference':
+        if not r.get('checked'):
+            return 'not checked: ' + r.get('reason', '')
+        return (f"{r.get('items')} solids, {len(r.get('overlaps', []))} overlaps, {len(r.get('without_body', []))} parts "
+                f"without a body, {len(r.get('stand_ins', []))} stand-ins")
+    return ''
+
+
+def _problems(stage, r):
+    if r.get('error'):
+        return [r['error'].splitlines()[0]]
+    found = list(r.get('problems', []))
+    if stage == 'schematic':
+        if r.get('erc', {}).get('errors'):
+            found.append(f"ERC: {r['erc']['by_type']}")
+        found += [f"parity: {line}" for line in (r.get('parity', {}).get('lines') or [])[:10]]
+        lcsc = r.get('lcsc', {})
+        if lcsc.get('missing'):
+            found.append('no LCSC number: ' + ', '.join(lcsc['missing']))
+        found += [f"{m['ref']}: {'; '.join(m['problems'])}" for m in lcsc.get('mismatches', [])]
+        found += [f"redraw of {t['sheet']} changed the netlist (undone)" for t in r.get('tidy', []) if not t['netlist_identical']]
+    if stage in ('layout', 'route'):            # open connections are expected before routing
+        found += [f'DRC {line}' for line in (r.get('drc') or {}).get('lines', [])
+                  if stage == 'route' or not line.startswith('unrouted')]
+    if stage == 'route':
+        if r.get('finish', {}).get('left_open'):
+            found.append('left open: ' + ', '.join(map(str, r['finish']['left_open'][:10])))
+        if not r.get('locked_copper', {}).get('survived', True):
+            found.append(f"locked copper changed: {r['locked_copper']['missing']} items missing")
+    return found
+
+
+def verdict(report):
+    """The report's heading. PASS is for a board that went through every stage; a run that has not ended says so."""
+    if 'ok' not in report:
+        return 'NOT FINISHED'
+    if not report['ok']:
+        return 'FAIL'
+    missing = [s for s in STAGES if s not in report['stages']]
+    return f"PASS so far, not finished ({', '.join(missing)} not run)" if missing else 'PASS'
+
+
+def summary(report):
+    """The report as one screen of Markdown."""
+    v = report['versions']
+    lines = [f"# {report['board']}: {verdict(report)}", '',
+             f"{report['started']}, {report.get('seconds', 0) / 60:.1f} min. pcb-automation {v.get('pcb-automation')}, "
+             f"KiCad {v.get('kicad')}, Copper {v.get('copper')}, Freerouting {v.get('freerouting') or 'not configured'}.", '',
+             '| Stage | Gate | Minutes | Result |', '|---|---|---|---|']
+    for stage in STAGES:
+        r = report['stages'].get(stage)
+        if r is None:
+            lines.append(f'| {stage} | not run | | |')
+            continue
+        gate = 'pass' if r['ok'] else '**FAIL**'
+        if stage == 'interference' and r['ok'] and not r.get('checked', True):
+            gate = 'not checked'
+        ran = '' if stage in report['ran'] else ' (earlier run)'
+        lines.append(f"| {stage}{ran} | {gate} | {r.get('stage_seconds', 0) / 60:.1f} | {_line(stage, r)} |")
+    if report.get('stopped_at'):
+        stage = report['stopped_at']
+        lines += ['', f'Stopped at **{stage}**:', '']
+        lines += [f'- {p}' for p in _problems(stage, report['stages'][stage])] or ['- (see pipeline.json)']
+    f = report['stages'].get('fab')
+    if f and f.get('files'):
+        root = Path(report['project'])
+        lines += ['', 'Fab pack: ' + ', '.join(f'`{Path(p).relative_to(root).as_posix()}`'
+                                                for p in f['files'].values() if p)]
+    return '\n'.join(lines) + '\n'

@@ -1,4 +1,4 @@
-"""Parts: every assembled part carries an LCSC number, and the number is checked against a parts table.
+"""Parts: every part the fab fits from its stock carries an LCSC number, and the number is checked against a parts table.
 
 The table is whatever `lookup` reads; the schematic stage passes Copper's bundled JLCPCB snapshot
 (copper.lcsc), which works offline. A number the table does not hold is reported as `unknown`: it
@@ -56,9 +56,9 @@ def check(design, lookup=None):
     (None for other parts). 'ok' is the gate: no assembled part without a number, and no mismatch.
     """
     out = {'parts': len(design.parts), 'verified': [], 'unknown': [], 'missing': [], 'mismatches': [],
-           'not_assembled': sorted(design.unassembled), 'classes': {}}
+           'not_assembled': sorted(design.unassembled), 'consigned': sorted(design.consigned), 'classes': {}}
     for part in design.parts.values():
-        if part.ref in design.unassembled:
+        if part.ref in design.unassembled or part.ref in design.consigned:
             continue
         number = part.fields.get('LCSC')
         if not number:

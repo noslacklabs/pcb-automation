@@ -1,0 +1,102 @@
+---
+name: pcb-design
+description: Design a PCB in this repository, from a one-line request to a board KiCad passes, with gerbers, BOM, CPL and a board STEP checked against its enclosure. Use when asked to design, build, change or check a board here ("a USB-C board with an STM32 and LEDs", "add a part", "why does the build fail"), or to run `pcba build` / `pcba bench`.
+---
+
+# Designing a board with pcb-automation
+
+A board here is a Python script, never a hand-edited KiCad file. The script declares every part and the
+net of every pin, the enclosure gives the board its outline and fixed parts, and one command builds and
+judges everything. **KiCad 10 decides what is correct, not you.** A board is done when
+the heading of `report.md` is `PASS`, and not before (`PASS so far` means that stages are still to run). Report its numbers, not your own estimate.
+
+## The command
+
+```
+.venv/Scripts/python -m pcb_automation build boards/<name>/board.py
+```
+
+(`.venv/bin/python` on Linux.) Stages, each with a gate, stopping at the first that fails:
+
+| Stage | What it does | Gate |
+|---|---|---|
+| schematic | intent → Copper ops → `.kicad_sch`, redrawn by Copper | KiCad ERC 0 errors; KiCad's netlist equals the declared one pin for pin; every part fitted from stock has an LCSC number that matches the fab's table |
+| layout | footprints from the schematic, outline/holes/fixed parts from `constraints.json`, your `layout(board)` | every part placed; DRC 0 errors; no difference from the schematic |
+| route | Copper's router (or Freerouting), ground pours, finish | DRC 0 errors, 0 open connections, 0 parity differences; locked copper unchanged; no track on a plane |
+| fab | gerbers, drill, BOM, CPL (JLCPCB columns), board STEP, in the enclosure frame | the pack is complete and consistent |
+| interference | the board STEP inside the enclosure's build123d model | no overlap; the board where the outline says; every part has a 3D body |
+
+The report: `<scratch>/<OUTPUT>/<design name>/report.md` (one screen) and `pipeline.json` (everything).
+The command prints the path. To rerun from a stage: `--stage layout --stage route --stage fab --stage interference`
+(each later stage starts from what the earlier ones left). `--engine freerouting` changes the router.
+
+First run `.venv/Scripts/python -m pcb_automation doctor`: it must find KiCad 10, Copper 1.1.0, KiCad's
+Python and a CAD Python. If something is missing, say so and stop; do not work around it.
+
+## From a request to a passing board
+
+1. **Restate the design** in a few lines: blocks (power input, regulator, MCU, indicators, connectors),
+   supply nets, which parts the enclosure fixes, what is soldered by hand. Pick a short name
+   (lower case, underscores). Ask only about what you cannot choose sensibly yourself; say what you chose.
+2. **Copy the template**: `.claude/skills/pcb-design/template/` → `boards/<name>/` (`board.py`,
+   `enclosure.py`). Change `Design('<name>')` and the title.
+3. **Declare every part** in `design()` (see [reference.md](reference.md), "Intent"). For each part:
+   - `pcba part <Lib:Symbol> --footprint <Lib:Footprint>` prints the symbol's pin numbers and names from
+     KiCad's own library and checks that every pin has a pad. Name pins by these numbers. A datasheet's
+     pin-out is not enough: KiCad's symbol may number differently.
+   - Every pin gets a net name or `None` (deliberately open). A net with one pin is refused: it is
+     almost always a typo.
+   - `pcba parts "10k 0603"` searches the fab's parts table (offline). Use the LCSC number it shows. If the
+     part is not in the table, do not invent a number: use one you can name a source for, or declare the part
+     `d.consign(ref)` (we send it to the assembler) and tell the user it needs a number.
+     `d.not_assembled(ref)` is for parts nobody fits at the fab (holes, test pads, a header soldered by hand).
+   - Supplies: `d.rail(...)` for nets drawn as power symbols; `d.power_flag(...)` on nets fed from a connector.
+   - A repeated circuit is a function called once per instance: `sheet.block('LED2', led, drive='LED2')`.
+4. **Run the schematic stage alone** until it passes:
+   `... build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
+5. **The enclosure** (`enclosure.py`): set the board size, the holes, and fix the parts that sit in an
+   opening, under a light pipe or against a wall (`fixed`, with a `check` pad so a wrong rotation is caught).
+   Run `python boards/<name>/enclosure.py` to rewrite `constraints.json`. The frame is Y up: in it a
+   vertical pin header at rotation 0 runs *down* from pin 1, so rotation 180 runs up.
+6. **The layout** (`layout(board)`): place what the enclosure does not fix, near the pins each part serves
+   (decoupling capacitors at their supply pins, pull-ups at their pins). Lay what must not be left to a
+   router (a USB pair) with `recipes`, then name those nets in `board.hand_laid`. See reference.md, "Layout".
+7. **Build everything.** Read `report.md`. Fix the first failed gate (table below) and rerun from that stage.
+8. **Finish** by quoting `report.md` to the user: every stage's gate and numbers, where the fab pack is, and
+   what was not verified (part numbers not in the table, stand-in bodies of typical size, rotations
+   without the fab's corrections).
+
+## When a gate fails
+
+| Report says | Usual cause | Fix in the script |
+|---|---|---|
+| ERC `power_pin_not_driven` | a supply fed from a connector | `d.power_flag('VBUS', 'GND')` |
+| ERC `pin_not_connected` | a pin you meant to leave open | give it `None` |
+| parity differences | a pin number that is not the symbol's, two names for one net | `pcba part` again; one net name per net |
+| `nets with a single pin` | a misspelt net name | correct the name |
+| LCSC missing / mismatch | no number, or the number is another value or size | `pcba parts`; `consign` only when true |
+| layout: `X is not placed` | the layout script does not place X | `board.put` or `board.place_near` |
+| layout: `pad N sits at (...)` | the enclosure's fixed part has the wrong rotation or anchor | fix `rot` / `anchor` in enclosure.py |
+| layout: packer has no room | board too small or blocked areas too large | move parts, enlarge the board |
+| route: connections left open | parts too close, a pin boxed in | move parts apart; a second engine: `--engine freerouting+copper` |
+| route: locked copper changed | a recipe's net also routed by hand elsewhere | name the net in `board.hand_laid` |
+| layout or route: `DRC parity ...` | the layout script changed a pad's net, or the board is older than the schematic | the line names the pad and the net; rerun from the layout stage |
+| fab: `the board outline is at ...` | the board is older than `constraints.json` | rerun from the layout stage |
+| fab: BOM line without LCSC | a part neither stocked nor declared | see step 3 |
+| interference: overlap A <-> B | a part hits the enclosure or another part | move the part, or change the enclosure |
+| interference: no 3D body | KiCad has no model for the part | add a stand-in body in `model()` (reference.md) |
+
+Never make a gate pass by weakening it: no `allowed` pair for a real collision, no `consign` to skip a
+missing number without saying so, no editing of generated KiCad files, no lower clearance than the fab's.
+
+## Rules of the repository
+
+- Scripts are the source of truth. Anything decided in KiCad's GUI is written back into the script.
+- No machine paths or personal data in committed files; machine settings live in `local.toml` (git-ignored).
+- Routing a large board runs for most of an hour: start it in the background, with the time limit in
+  `ROUTE`, and read its log. The small boards here route in under a minute.
+- The ic-tester board is read from another checkout: never write there.
+- Ask before adding a dependency that calls the network, creating a remote, or pushing.
+
+More: [reference.md](reference.md) (APIs), `examples/usb_led/` (a complete board: USB-C, LDO, MCU, LEDs),
+`pcb_automation/pipeline.py` (every name a board script may define).

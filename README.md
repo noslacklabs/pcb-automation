@@ -8,7 +8,8 @@ schematic (written through [Copper](https://github.com/claynicholson/copper-kica
 netlist. KiCad's own netlist export is then compared with the expected one, pin for pin. The board is laid
 out from the schematic and from a constraints file that the enclosure's CAD script writes, the copper that
 must not be left to a router is laid by code and locked, and a router finishes the rest. KiCad's DRC with
-schematic parity judges the result.
+schematic parity judges the result. The fab pack and the board STEP come out in the enclosure's frame, and
+the STEP goes back into the enclosure's CAD model for an interference check.
 
 ```
 design intent (Python) ──► ops ──► Copper apply_ops ──► .kicad_sch
@@ -18,15 +19,24 @@ design intent (Python) ──► ops ──► Copper apply_ops ──► .kicad
 mech constraints (from the CAD model) ──► outline, holes, fixed parts ──► placement ──► hand-laid recipes (locked)
                                                                                               │
                           DRC + schematic parity + locked copper unchanged ◄── finish ◄── router (Copper v2 | Freerouting)
+                                                            │
+                          fab pack + board STEP (enclosure frame) ──► interference gate (build123d model)
+```
+
+One command runs it all and stops at the first failed gate:
+
+```
+.venv/Scripts/python -m pcb_automation build examples/usb_led/board.py
 ```
 
 ## Status
 
-Phase 3 of 4: the example board goes from its declaration to a routed board that KiCad passes; the
-ic-tester board is generated from its own description by the same code. See
-[docs/status-phase3.md](docs/status-phase3.md) (and [phase 2](docs/status-phase2.md),
-[phase 1](docs/status-phase1.md)), and [docs/evaluation.md](docs/evaluation.md) for the phase 0 evaluation of
-Copper that the plan rests on.
+Phase 4 of 4: one command builds a board from its script through five gates (ERC and parity, DRC after
+layout, DRC with parity after routing, the fab pack, the interference check); the bench compares the
+routing engines on the same boards; a Claude Code skill (`.claude/skills/pcb-design/`) teaches the flow.
+See [docs/status-phase4.md](docs/status-phase4.md) and [docs/bench.md](docs/bench.md) (and phases
+[3](docs/status-phase3.md), [2](docs/status-phase2.md), [1](docs/status-phase1.md)), and
+[docs/evaluation.md](docs/evaluation.md) for the phase 0 evaluation of Copper that the plan rests on.
 
 | Module | What it does | State |
 |---|---|---|
@@ -44,7 +54,12 @@ Copper that the plan rests on.
 | `layout` | schematic + constraints + a board's layout script → unrouted board, judged by KiCad | working |
 | `route` | one interface over Copper's router and Freerouting (or both in turn), the same finish, the same judge | working |
 | `cleanup` | the finish after any router: ground pours and stitching, shorts, gap closing, silkscreen references | working |
-| `bench`, `pipeline`, agent skill | engine comparison, one build command, `SKILL.md` | phase 4 |
+| `fab` | gerbers, drill, BOM and CPL in JLCPCB's columns, board STEP, all from the drill origin; the pack's own gate | working |
+| `interference` | the board STEP inside the enclosure's build123d model: overlaps, board position, parts without a body | working |
+| `pipeline` | `pcba build <board.py>`: the five stages in order, stopping at the first failed gate; `report.md` | working |
+| `bench` | `pcba bench`: every routing engine on the same unrouted boards, the same finish and judge | working |
+| `library` | `pcba part` (a symbol's pins against a footprint's pads), `pcba parts` (the offline JLCPCB table) | working |
+| agent skill | `.claude/skills/pcb-design/`: the flow, the board-script contract, a template board | working |
 
 ## Setup
 
@@ -58,10 +73,13 @@ Needs KiCad 10 and [uv](https://docs.astral.sh/uv/). The environment is built on
    ```
    uv venv .venv --python "C:/Program Files/KiCad/10.0/bin/python.exe" --system-site-packages
    uv pip install --python .venv/Scripts/python.exe --no-deps "copper-kicad @ https://github.com/claynicholson/copper-kicad-mcp/releases/download/v1.1.0/copper_kicad-1.1.0-py3-none-any.whl#sha256=669b380e0923d0d5090a2a10b3fd530f93b57cedee29c97c98b230eb1485b79f"
-   uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
+   uv pip install --python .venv/Scripts/python.exe -e ".[dev,cad]"
    ```
 
 3. Check it: `.venv/Scripts/python -m pcb_automation doctor`
+
+The `cad` extra is build123d (with its CAD kernel, about 300 MB) for the interference stage. It can also live
+in another environment: set `[cad] python` in `local.toml`.
 
 The routing stage can also use Freerouting 1.9 (Java 17 or newer): set `[freerouting] jar` and `java` in
 `local.toml`. It is optional; Copper's router is the default engine. On Windows Freerouting is started on a
@@ -76,12 +94,13 @@ It runs offline (`COPPER_OFFLINE=1`) and keeps its state in the scratch folder, 
 .venv/Scripts/python -m pytest
 ```
 
-Three kinds of test:
+Four kinds of test:
 
-- plain tests need only Python. CI runs these (`pytest -m "not kicad and not copper"`).
+- plain tests need only Python. CI runs these (`pytest -m "not kicad and not copper and not cad"`).
+- `cad` tests need build123d (the `cad` extra).
 - `kicad` tests run `kicad-cli` and read KiCad's stock libraries. Skipped when KiCad is not configured.
-- `copper` tests build the example through Copper, lay it out, route it, and let KiCad judge every stage.
-  Skipped without KiCad or Copper. They take about four minutes; the Freerouting test is skipped when
+- `copper` tests build the example and the skill's template through every stage of the pipeline and let KiCad
+  (and the CAD kernel) judge each one. Skipped without KiCad or Copper. They take about six minutes; the Freerouting test is skipped when
   Freerouting is not configured.
 - `test_ic_tester.py` reads an ic-tester checkout (`[ic_tester] repo`) and is skipped without one. It never
   writes there.
@@ -94,22 +113,28 @@ is committed as `examples/usb_led/expected_nets.json`, its mechanical constraint
 `examples/usb_led/constraints.json` (written by [enclosure.py](examples/usb_led/enclosure.py)).
 
 ```
-.venv/Scripts/python examples/usb_led/board.py
+.venv/Scripts/python -m pcb_automation build examples/usb_led/board.py
 ```
 
-writes the KiCad project to `.scratch/examples/usb_led/` and prints a report (about a minute). The steps:
+(or `python examples/usb_led/board.py`) writes the KiCad project to `.scratch/examples/usb_led/`, with
+`report.md` and `pipeline.json` beside it (about a minute and a half). The stages:
 
-1. the root sheet gets one sheet symbol per declared sheet, and Copper fills each sheet from one batch of ops;
-2. Copper's `sch_tidy` redraws each sheet. KiCad's netlist of the whole project is exported before and after;
-   if anything differs, the sheet is put back and the build fails;
-3. KiCad's ERC, the parity check, and the LCSC check;
-4. the board: one footprint per schematic part, linked to its symbol; the outline, the screw holes, the
+1. **schematic**: the root sheet gets one sheet symbol per declared sheet, and Copper fills each sheet from one
+   batch of ops; Copper's `sch_tidy` redraws each sheet, with KiCad's netlist of the whole project exported
+   before and after (if anything differs, the sheet is put back and the build fails). Gate: KiCad's ERC, the
+   parity check and the LCSC check;
+2. **layout**: one footprint per schematic part, linked to its symbol; the outline, the screw holes, the
    receptacle, the SWD header and the LEDs where the enclosure puts them (and locked); the rest placed by
    `layout()`; the USB pair laid by hand and locked. Gate: everything placed, no DRC error, no difference
    from the schematic;
-5. routing (Copper's router; `--engine freerouting` for the other one), ground pours on both layers, then
+3. **route**: Copper's router (`--engine freerouting` for the other one), ground pours on both layers, then
    KiCad's DRC once more. Gate: no error, no open connection, no difference from the schematic, and the
-   hand-laid copper unchanged.
+   hand-laid copper unchanged;
+4. **fab**: gerbers and drill files (zipped), BOM and CPL in JLCPCB's columns, KiCad's placement file and the
+   board STEP, all from the drill origin, which is the enclosure's corner. Gate: a complete, consistent pack;
+5. **interference**: the board STEP inside the enclosure's build123d model (`enclosure.py`: base with standoffs,
+   lid with three light pipes and a boss, the USB-C opening). Gate: no overlap, the board where the outline
+   says, a body for every part (KiCad 10 has no model for the receptacle, so the model adds its shell).
 
 The command exits non-zero if a gate fails. Generated KiCad files are output and are not committed.
 
@@ -125,7 +150,8 @@ How a design is declared:
   several sheets with global labels, a rail (`d.rail('GND', '+3V3')`) with power symbols.
 - A repeated circuit is a function, called once per instance: `sheet.block('LED2', led, drive='LED2')`.
   Inside, `b.net('A')` is a net of that instance (`LED2_A`) and `b.ref('R')` the next free reference.
-- Every part carries an `LCSC` field, or is named in `d.not_assembled(...)`.
+- Every part carries an `LCSC` field, or is named in `d.not_assembled(...)` (nobody fits it at the fab: DNP on
+  the schematic, so it is left out of the BOM and CPL) or `d.consign(...)` (fitted from parts we send).
 
 How a board is laid out:
 
@@ -146,14 +172,34 @@ and nothing is written to the checkout: its description, enclosure constants, pl
 are read from there.
 
 ```
-.venv/Scripts/python boards/ic_tester/board.py all
+.venv/Scripts/python -m pcb_automation build boards/ic_tester/board.py
 ```
 
-runs the schematic, layout and routing stages into `.scratch/boards/ic-tester/` (about an hour; see
-`python boards/ic_tester/board.py` without arguments for the single stages). Routing is Freerouting
-followed by Copper's router on whatever Freerouting left open. Freerouting's result varies from run to
-run, and one run in three here ended one connection short; `python boards/ic_tester/board.py route`
-routes again from the unrouted board.
+runs every stage into `.scratch/boards/ic-tester/` (about an hour; `python boards/ic_tester/board.py <stage>`
+runs one stage on what the earlier ones left). Routing is Freerouting followed by Copper's router on
+whatever Freerouting left open. Freerouting's result varies from run to run, so the route stage makes a
+second attempt from the unrouted board when connections are still open. The interference stage runs
+ic-tester's own enclosure model (`cad/ic_tester_model.py`, loaded from the checkout) around this build's STEP.
+
+## The bench
+
+```
+.venv/Scripts/python -m pcb_automation bench examples/usb_led/board.py boards/ic_tester/board.py
+```
+
+routes copies of each board's unrouted board with every engine (`copper`, `freerouting`,
+`freerouting+copper`), with the same finish and the same judge, and writes `bench.md`: router and finish time,
+connections the router left, DRC errors, open connections and parity differences after the finish, vias,
+track length, locked copper before and after, tracks on plane layers. The last results are in
+[docs/bench.md](docs/bench.md).
+
+## The agent skill
+
+`.claude/skills/pcb-design/SKILL.md` is a Claude Code skill: a session in this repository that is asked to
+design a board follows it from a one-line request to a passing `report.md`. It carries the board-script
+contract, the stage gates and what to do when each fails, an API reference, and a template board (a header
+powering an LED in a box) that passes every gate. `pcba part` and `pcba parts` are the look-ups it uses for
+pin numbers and part numbers.
 
 ## The parity check on its own
 
@@ -176,7 +222,8 @@ requires the check to fail on that copy, which shows that the check can fail on 
 
 ```
 src/pcb_automation/   the package
-examples/usb_led/     the example board (intent, enclosure, constraints, expected netlist, layout)
+examples/usb_led/     the example board (intent, enclosure model, constraints, expected netlist, layout)
+.claude/skills/       the Claude Code skill (pcb-design) and its template board
 boards/ic_tester/     the ic-tester board, built from an ic-tester checkout
 tests/                pytest
 eval/phase0/          the phase 0 experiment scripts (kept as a record; not part of the package)

@@ -92,6 +92,7 @@ class Design(_Scope):
         self.power_flags = []
         self.rails = []
         self.unassembled = []
+        self.consigned = []
         self._counters = {}
 
     def sheet(self, name, file=None, title=''):
@@ -139,8 +140,16 @@ class Design(_Scope):
         self.rails += [n for n in nets if n not in self.rails]
 
     def not_assembled(self, *refs):
-        """Parts the assembler does not fit (a test point, a hand-soldered header): they need no LCSC number."""
+        """Parts nobody fits at the fab (a hole, a test pad, a header soldered by hand when needed).
+
+        They need no LCSC number and are marked DNP on the schematic, so KiCad leaves them out of
+        the BOM and the placement file; the board STEP still shows them.
+        """
         self.unassembled += [r for r in refs if r not in self.unassembled]
+
+    def consign(self, *refs):
+        """Parts the assembler fits from parts we send (not stocked by the fab): no LCSC number, still in BOM and CPL."""
+        self.consigned += [r for r in refs if r not in self.consigned]
 
     def nets(self):
         """{net: [(ref, pin)]} in declaration order."""
@@ -173,9 +182,13 @@ class Design(_Scope):
             unknown = [n for n in names if n not in nets]
             if unknown:
                 raise IntentError(f'{what} on undeclared nets: ' + ', '.join(unknown))
-        unknown = [r for r in self.unassembled if r not in self.parts]
-        if unknown:
-            raise IntentError('not_assembled names undeclared parts: ' + ', '.join(unknown))
+        for what, refs in (('not_assembled', self.unassembled), ('consign', self.consigned)):
+            unknown = [r for r in refs if r not in self.parts]
+            if unknown:
+                raise IntentError(f'{what} names undeclared parts: ' + ', '.join(unknown))
+        both = sorted(set(self.unassembled) & set(self.consigned))
+        if both:
+            raise IntentError('declared both not assembled and consigned: ' + ', '.join(both))
         if self.sheets:
             on_root = sorted(p.ref for p in self.parts.values() if p.sheet is None)
             if on_root:
@@ -203,6 +216,8 @@ class Design(_Scope):
             op = {'op': 'place', 'lib_id': p.lib_id, 'ref': p.ref, 'value': p.value, 'footprint': p.footprint}
             if p.fields:
                 op['fields'] = dict(p.fields)
+            if p.ref in self.unassembled:
+                op['dnp'] = True
             ops.append(op)
         here = {}
         for p in parts:

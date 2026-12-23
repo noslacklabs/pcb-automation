@@ -4,12 +4,14 @@ One build serves the module. Every gate is then run against a deliberately broke
 marked "Mutation"): the build must not pass when the board is wrong.
 """
 
+import csv
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from pcb_automation import freerouting, kicad, layout, mech, route, worker
+from pcb_automation import fab, freerouting, interference, kicad, layout, mech, pipeline, route, worker
 
 pytestmark = pytest.mark.copper
 JOBS = Path(__file__).resolve().parent / 'pcb_jobs.py'
@@ -24,7 +26,7 @@ def board():
 
 @pytest.fixture(scope='module')
 def built(board, tmp_path_factory):
-    """The example as `python examples/usb_led/board.py` leaves it (without the schematic redraw, to save time)."""
+    """The example as `pcba build examples/usb_led/board.py` leaves it (without the schematic redraw, to save time)."""
     report = board.build(tmp_path_factory.mktemp('board'), redraw=False)
     return Path(report['schematic']['project']), report
 
@@ -37,8 +39,106 @@ def copy(built, tmp_path):
 
 
 def test_every_stage_passes_its_gate(built):
+    out, report = built
+    assert report['ok'] and [report[stage]['ok'] for stage in pipeline.STAGES] == [True] * 5
+    assert report['pipeline']['ran'] == list(pipeline.STAGES) and report['pipeline']['stopped_at'] is None
+    assert (out / 'report.md').read_text(encoding='utf-8').startswith('# usb_led: PASS')
+    saved = json.loads((out / 'pipeline.json').read_text(encoding='utf-8'))
+    assert saved['ok'] and set(saved['stages']) == set(pipeline.STAGES)
+
+
+def test_the_fab_pack_is_in_the_enclosure_frame_and_leaves_out_the_hand_soldered_header(built):
+    out, report = built
+    f = report['fab']
+    assert f['ok'] and f['copper_layers'] == ['F.Cu', 'B.Cu'] and f['gerber_files'] == 14
+    cpl = {r['Designator']: r for r in csv.DictReader((out / 'fab' / 'usb_led-cpl.csv').open(encoding='utf-8'))}
+    assert (cpl['J1']['Mid X'], cpl['J1']['Mid Y'], cpl['D1']['Mid X'], cpl['D1']['Mid Y']) == \
+        ('19.0000mm', '5.7000mm', '13.0000mm', '40.5000mm')                # constraints.json, not page coordinates
+    bom = fab.parse_bom((out / 'fab' / 'usb_led-bom.csv').read_text(encoding='utf-8'))
+    refs = sorted(r for line in bom for r in line['refs'])
+    assert 'J2' not in refs and 'J2' not in cpl and len(refs) == 17 and all(line['lcsc'] for line in bom)
+    every = fab.parse_pos((out / 'fab' / 'usb_led-pos.csv').read_text(encoding='utf-8'))
+    assert 'J2' in {r['ref'] for r in every}                               # DNP, but still on the board and in the STEP
+    assert f['no_model'] == ['J1']                                         # KiCad 10 has no model for the receptacle
+
+
+def test_the_board_step_fits_the_enclosure(built):
     _, report = built
-    assert report['ok'] and [report[stage]['ok'] for stage in ('schematic', 'layout', 'route')] == [True, True, True]
+    i = report['interference']
+    assert i['ok'] and i['checked'] and i['overlaps'] == [] and i['without_body'] == [] and i['stand_ins'] == ['J1']
+    assert i['board_box'] == pytest.approx([2.5, 2.5, 35.5, 43.5], abs=0.01) and i['parts_with_body'] == 17
+
+
+ENCLOSURE = f'{ROOT / "examples" / "usb_led" / "enclosure.py"}:model'
+
+
+def _interference(out, **changes):
+    f = json.loads((out / 'pipeline.json').read_text(encoding='utf-8'))['stages']['fab']
+    args = {'step': f['files']['step'], 'pos': f['files']['pos'], 'model': ENCLOSURE, 'cpl': f['files']['cpl'],
+            'outline_box': f['outline_box'], 'no_model': f['no_model']}
+    args.update(changes)
+    return interference.check(**args)
+
+
+# Mutation: what the interference stage must catch.
+def test_light_pipes_pushed_into_the_leds_are_caught(built):
+    out, _ = built
+    r = _interference(out, params={'pipe_gap': -0.3})
+    assert not r['ok'] and sorted(h['a'] for h in r['overlaps']) == ['D1 red', 'D2 red', 'D3 red']
+
+
+def test_a_part_the_check_cannot_see_fails_it(built):
+    out, _ = built
+    r = _interference(out, params={'stand_ins': False})
+    assert not r['ok'] and r['without_body'] == ['J1'] and r['overlaps'] == []
+
+
+def test_a_receptacle_moved_into_the_front_wall_is_caught(built, tmp_path):
+    out, _ = built
+    pos = (out / 'fab' / 'usb_led-pos.csv').read_text(encoding='utf-8')
+    row = '"J1","USB-C","USB_C_Receptacle_HRO_TYPE-C-31-M-12",'
+    moved = pos.replace(row + '19.000000,5.700000', row + '20.000000,4.700000')
+    assert moved != pos
+    (tmp_path / 'moved.csv').write_text(moved, encoding='utf-8')
+    r = _interference(out, pos=str(tmp_path / 'moved.csv'))
+    assert not r['ok'] and [(h['a'], h['b'][:2]) for h in r['overlaps']] == [('Enclosure base', 'J1')]
+
+
+def test_a_board_without_its_drill_origin_fails_the_fab_and_interference_gates(copy):
+    worker.call(f'{JOBS}:clear_drill_origin', pcb=str(copy))
+    outline = mech.outline_box(mech.load(ROOT / 'examples' / 'usb_led' / 'constraints.json'))
+    assert outline == [2.5, 2.5, 35.5, 43.5]
+    f = fab.export(copy, outline=outline)
+    assert not f['ok'] and len(f['outside_outline']) == 17                 # every part is where the page puts it
+    r = interference.check(f['files']['step'], f['files']['pos'], ENCLOSURE, outline_box=outline, no_model=f['no_model'])
+    assert not r['ok'] and 'not where the outline is' in r['problems'][0]
+    # and as the pipeline runs them: the gates get the outline from the constraints, not from the board
+    report = pipeline.run(ROOT / 'examples' / 'usb_led' / 'board.py', out=copy.parents[1], stages=['fab', 'interference'])
+    assert report['stopped_at'] == 'fab' and 'the constraints put it at' in pipeline.summary(report)
+
+
+NO_LAYOUT = '''import sys
+sys.path.insert(0, {here!r})
+from board import *          # the example, with a layout that places nothing
+CONSTRAINTS = {constraints!r}
+
+
+def layout(board):
+    pass
+'''
+
+
+def test_the_pipeline_stops_at_the_first_failed_gate_on_the_real_board(built, tmp_path):
+    """Mutation: a board script whose layout places nothing. The layout gate fails and nothing after it runs."""
+    out, _ = built
+    shutil.copytree(out, tmp_path / 'usb_led')
+    script = tmp_path / 'no_layout.py'
+    here = ROOT / 'examples' / 'usb_led'
+    script.write_text(NO_LAYOUT.format(here=str(here), constraints=str(here / 'constraints.json')), encoding='utf-8')
+    report = pipeline.run(script, out=tmp_path, stages=['layout', 'route', 'fab'])
+    assert report['stopped_at'] == 'layout' and report['ran'] == ['layout'] and not report['ok']
+    assert len(report['stages']['layout']['unplaced']) == 13 and 'route' not in report['stages']
+    assert 'Stopped at **layout**' in (tmp_path / 'usb_led' / 'report.md').read_text(encoding='utf-8')
 
 
 def test_the_layout_places_everything_and_matches_the_schematic_before_routing(built):
@@ -121,6 +221,7 @@ def test_a_broken_board_fails_kicads_drc_gate(copy, kind, field):
     what = worker.call(f'{JOBS}:mutate', pcb=str(copy), kind=kind)
     drc = kicad.drc(copy)
     assert drc[field] > 0 and not drc['ok'], (what, drc)
+    assert any(line.startswith({'errors': 'error'}.get(field, field)) for line in drc['lines']), drc['lines']
     assert not route.judge(copy)['ok']
 
 

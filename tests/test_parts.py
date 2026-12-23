@@ -69,6 +69,15 @@ def test_a_part_without_a_number_fails_unless_it_is_not_assembled():
     assert result['missing'] == [] and result['not_assembled'] == ['J1'] and result['ok']
 
 
+def test_a_consigned_part_needs_no_number_either():
+    d = board()
+    d.part('L1', 'Device:L', '1uH', 'Inductor_SMD:L_1210_3225Metric', {1: 'A', 2: 'B'})
+    assert parts.check(d, TABLE.get)['missing'] == ['L1']
+    d.consign('L1')
+    result = parts.check(d, TABLE.get)
+    assert result['missing'] == [] and result['consigned'] == ['L1'] and result['ok']
+
+
 def test_without_a_table_nothing_is_verified():
     result = parts.check(board())
     assert result['verified'] == [] and result['unknown'] == ['R1', 'C1', 'U1', 'U2'] and result['ok']

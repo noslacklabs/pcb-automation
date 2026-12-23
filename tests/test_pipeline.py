@@ -1,0 +1,152 @@
+"""The pipeline's order, its stop at the first failed gate and its report, with stand-in stages (no KiCad needed).
+
+The real stages on the real example board are tested in test_example_board.py.
+"""
+
+import json
+
+import pytest
+
+from pcb_automation import __main__ as cli
+from pcb_automation import pipeline
+
+SCRIPT = '''
+from pcb_automation.intent import Design
+
+CONSTRAINTS = 'constraints.json'
+SETUP = {'layers': 2}
+MODEL = 'enclosure.py:model'
+
+
+def route():
+    return {'engine': 'copper', 'attempts': 2}
+
+
+def design():
+    d = Design('tiny')
+    d.part('R1', 'Device:R', '1k', 'Resistor_SMD:R_0603_1608Metric', {1: 'A', 2: 'B'}, LCSC='C21190')
+    d.part('R2', 'Device:R', '1k', 'Resistor_SMD:R_0603_1608Metric', {1: 'A', 2: 'B'}, LCSC='C21190')
+    return d.validate()
+
+
+def layout(board):
+    pass
+'''
+
+
+@pytest.fixture
+def script(tmp_path):
+    path = tmp_path / 'tiny' / 'board.py'
+    path.parent.mkdir()
+    path.write_text(SCRIPT, encoding='utf-8')
+    return path
+
+
+@pytest.fixture
+def stages(monkeypatch):
+    """Stand-in stages that record their calls; `fail` names the stage whose gate fails, `boom` one that raises."""
+    calls, setting = [], {'fail': None, 'boom': None}
+
+    def make(name):
+        def stage(b, done, **kwargs):
+            calls.append(name)
+            if setting['boom'] == name:
+                raise RuntimeError(f'{name} could not run')
+            return {'ok': setting['fail'] != name, 'problems': [f'{name} is broken'] if setting['fail'] == name else []}
+        return stage
+
+    monkeypatch.setattr(pipeline, '_RUN', {name: make(name) for name in pipeline.STAGES})
+    monkeypatch.setattr(pipeline, '_versions', lambda: {'pcb-automation': 'test', 'kicad': '10.0.3'})
+    return calls, setting
+
+
+def test_the_stages_run_in_order_and_the_report_is_written(script, tmp_path, stages):
+    calls, _ = stages
+    (tmp_path / 'out' / 'tiny').mkdir(parents=True)
+    report = pipeline.run(script, out=tmp_path / 'out')
+    assert calls == list(pipeline.STAGES) and report['ok'] and report['stopped_at'] is None
+    saved = json.loads((tmp_path / 'out' / 'tiny' / pipeline.REPORT).read_text(encoding='utf-8'))
+    assert saved['ran'] == list(pipeline.STAGES) and saved['ok']
+    assert (tmp_path / 'out' / 'tiny' / pipeline.SUMMARY).read_text(encoding='utf-8').startswith('# tiny: PASS')
+
+
+# Mutation: a failed gate must stop the run, and the report must say where and why.
+def test_the_run_stops_at_the_first_failed_gate(script, tmp_path, stages):
+    calls, setting = stages
+    setting['fail'] = 'layout'
+    report = pipeline.run(script, out=tmp_path)
+    assert calls == ['schematic', 'layout'] and report['stopped_at'] == 'layout' and not report['ok']
+    assert 'route' not in report['stages']
+    text = pipeline.summary(report)
+    assert text.startswith('# tiny: FAIL') and 'Stopped at **layout**' in text and '- layout is broken' in text
+    assert '| route | not run |' in text
+
+
+def test_a_run_of_some_stages_is_not_headed_pass(script, tmp_path, stages):
+    (tmp_path / 'out' / 'tiny').mkdir(parents=True)
+    report = pipeline.run(script, out=tmp_path / 'out', stages=['schematic', 'layout'])
+    assert report['ok']                                                       # the command still succeeds
+    head = pipeline.summary(report).splitlines()[0]
+    assert head == '# tiny: PASS so far, not finished (route, fab, interference not run)'
+    report = pipeline.run(script, out=tmp_path / 'out', stages=['route', 'fab', 'interference'])
+    assert pipeline.summary(report).splitlines()[0] == '# tiny: PASS'         # with the earlier stages' results
+    del report['ok']                                                          # as written between two stages
+    assert pipeline.summary(report).splitlines()[0] == '# tiny: NOT FINISHED'
+
+
+def test_a_failed_drc_is_reported_in_kicads_words():
+    """KiCad rates most parity differences as warnings; the report once named none of them ("DRC: ")."""
+    lines = ['parity net_conflict: Pad 6 of J2', 'unrouted unconnected_items: Pad 1 of C5 / Pad 4 of U2']
+    drc = {'errors': 0, 'parity': 1, 'unrouted': 1, 'by_type': {'warning:net_conflict': 1}, 'lines': lines}
+    assert pipeline._problems('layout', {'drc': drc}) == ['DRC ' + lines[0]]       # open connections are expected there
+    assert pipeline._problems('route', {'drc': drc}) == ['DRC ' + line for line in lines]
+
+
+def test_a_stage_that_cannot_run_is_a_failed_gate_with_its_reason(script, tmp_path, stages):
+    calls, setting = stages
+    setting['boom'] = 'route'
+    report = pipeline.run(script, out=tmp_path)
+    assert calls == ['schematic', 'layout', 'route'] and report['stopped_at'] == 'route'
+    assert report['stages']['route']['error'] == 'RuntimeError: route could not run'
+
+
+def test_a_later_stage_starts_from_the_earlier_ones_and_redoes_the_rest(script, tmp_path, stages):
+    calls, setting = stages
+    (tmp_path / 'out' / 'tiny').mkdir(parents=True)
+    pipeline.run(script, out=tmp_path / 'out')
+    calls.clear()
+    setting['fail'] = 'route'
+    report = pipeline.run(script, out=tmp_path / 'out', stages=['route', 'fab'])
+    assert calls == ['route'] and report['ran'] == ['route']
+    assert set(report['stages']) == {'schematic', 'layout', 'route'}       # the old fab result is not kept
+    assert '(earlier run)' in pipeline.summary(report).splitlines()[6]
+
+
+def test_unknown_stages_and_scripts_without_a_design_are_refused(script, tmp_path):
+    with pytest.raises(pipeline.PipelineError, match='unknown stage wire'):
+        pipeline.run(script, out=tmp_path, stages=['wire'])
+    empty = tmp_path / 'empty.py'
+    empty.write_text('X = 1\n', encoding='utf-8')
+    with pytest.raises(pipeline.PipelineError, match='defines no design'):
+        pipeline.Board(empty)
+    assert cli.main(['build', str(tmp_path / 'missing.py')]) == 2
+
+
+def test_a_scripts_names_are_read_as_constants_or_functions(script):
+    b = pipeline.Board(script)
+    assert pipeline._get(b.m, 'setup') == {'layers': 2}
+    assert pipeline._get(b.m, 'route') == {'engine': 'copper', 'attempts': 2}
+    assert pipeline._get(b.m, 'dru') is None and b.constraints() == script.parent / 'constraints.json'
+    assert b.target('model') == f'{script.parent / "enclosure.py"}:model'
+    b.m.MODEL = 'pcb_automation.interference:overlaps'
+    assert b.target('model') == 'pcb_automation.interference:overlaps'
+    b.m.MODEL = 'cad_model'
+    assert b.target('model') == f'{script}:cad_model'
+
+
+def test_a_board_without_a_cad_model_is_not_checked_and_says_so(script, tmp_path):
+    b = pipeline.Board(script, tmp_path)
+    del b.m.MODEL
+    result = pipeline._interference(b, {})
+    assert result['ok'] and not result['checked'] and 'no MODEL' in result['reason']
+    assert 'not checked' in pipeline._line('interference', result)
