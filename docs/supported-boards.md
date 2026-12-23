@@ -1,0 +1,56 @@
+# What the engine supports
+
+A board that stays inside this list needs only its own files. The `check` stage reads the board script and applies
+the list in seconds, before KiCad starts (`pcba check <board.py>` runs it alone). It has three answers:
+
+- **Supported**: a board that goes through every gate shows it. The board is named here.
+- **Unproven**: the engine may do it, but no board has shown it. The build runs, and the report lists it.
+- **Refused**: the engine cannot do it. The build stops with the reason.
+
+"Capability boards" are the small ones in `tests/boards/`; the test suite builds them.
+
+## Supported
+
+| Feature | Limits | Shown by |
+|---|---|---|
+| Copper layers | 2 or 4 | example, ic-tester, `planes4` |
+| Planes on inner layers | any number of them, one net each, solid over the board | ic-tester (one), `planes4` (ground and supply) |
+| Ground pours on the outer layers | one ground net, stitched and with stray pieces tied down | example, ic-tester |
+| Parts on the front and on the back | through-hole parts count on both sides | `two_side` |
+| Symbols of several units | | `quad` (LM324) |
+| Schematics over several sheets | nets join by name, as global labels or power symbols | example, ic-tester |
+| Outline | one polygon with horizontal, vertical and 45° edges | example (45° corners), ic-tester |
+| Lead pitch | 0.5 mm and wider | ic-tester |
+| Vias | through vias | all |
+| Mechanics | mounting holes, parts fixed by the enclosure, keep-outs, all in the enclosure's frame | example, ic-tester |
+| Hand-laid copper | locked before routing and proved unchanged after it; USB 2.0 full speed at a 16-pin receptacle | example, ic-tester |
+| Size | up to 436 parts | ic-tester |
+| Fabs | JLCPCB and PCBWay with assembly, OSH Park as bare boards, or a JSON file of your own | `two_side` for all three |
+
+## Unproven
+
+The report lists these; the gates still judge the result.
+
+- 6 copper layers.
+- An outline with edges at other angles than 45° and 90°. (`board.edge_strips` refuses any sloped edge.)
+- Lead pitch under 0.5 mm.
+- Ball-grid parts. There is no fan-out recipe for them.
+- A second ground net. Pours and stitching know one; a second one needs its own copper in `layout`.
+
+## Refused
+
+- Cut-outs, slots and arcs in the outline.
+- Blind, buried and micro vias.
+- One layer, an odd number of layers, or more than 6.
+- Sizes below what the chosen fab publishes (`src/pcb_automation/data/fabs.json`, with the page and the date).
+
+## Not checked
+
+The engine does not know that a board needs these, so it cannot refuse them. KiCad's DRC passing says nothing about
+them either.
+
+- Controlled impedance, length matching, and pairs faster than USB full speed.
+- RF, and antennas other than a module's own.
+- Whether copper is wide enough for its current, whether a part gets too hot, and creepage at mains voltage.
+- Whether the circuit does what it should. ERC and the netlist comparison check that the schematic is the one that was
+  declared, not that the design is right.

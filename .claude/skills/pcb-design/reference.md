@@ -10,13 +10,14 @@ s.part('U1', 'Regulator_Linear:AP2112K-3.3', 'AP2112K-3.3', 'Package_TO_SOT_SMD:
        {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C23380830')
 s.block('LED1', led, drive='LED1')          # led(b, drive): b.part(b.ref('R'), ...), b.net('A') -> 'LED1_A'
 d.not_assembled('J2')                       # DNP: out of BOM and CPL, still on the board and in the STEP
-d.consign('U9')                             # assembled from parts we send: in BOM and CPL without LCSC
+d.consign('U9')                             # assembled from parts we send: in BOM and CPL without a part number
 d.power_flag('VBUS', 'GND')                 # nets fed from outside (ERC)
 return d.validate()
 ```
 
 - `part(ref, lib_id, value, footprint, pins, **fields)`: `pins` maps **every** pin number (as KiCad's symbol
-  numbers it: `pcba part`) to a net name or `None`. Fields become symbol fields (`LCSC`, `MPN`).
+  numbers it: `pcba part`) to a net name or `None`. Fields become symbol fields. The fab orders
+  by one of them: `LCSC` for JLCPCB, `MPN` for PCBWay (add `Manufacturer` when you know it).
 - A net on one sheet is drawn with local labels, on several sheets with global labels, a rail with power
   symbols. A design with sheets keeps all its parts on sheets.
 - Stock libraries only, unless `FILES` lists the project's own library folders and tables.
@@ -52,10 +53,11 @@ Positions are mm in the enclosure frame.
 
 | Call | Does |
 |---|---|
-| `board.put(ref, x, y, rot=0, at='center')` | place a part; `at`: `center`, `origin`, `ll`, `pad:N` |
-| `board.place_near(ref, x, y, rots=(0, 90), gap=0.4)` | the nearest free spot to a point (a pin: `*board.pad_xy(ref, pin)`) |
+| `board.put(ref, x, y, rot=0, at='center', side=None)` | place a part; `at`: `center`, `origin`, `ll`, `pad:N`; `side`: `front` or `back` (default: the side it is on, at first the front) |
+| `board.place_near(ref, x, y, rots=(0, 90), gap=0.4, side=None)` | the nearest free spot to a point (a pin: `*board.pad_xy(ref, pin)`) on that side |
 | `board.pad_xy(ref, pin)` | a pad's position |
 | `board.occ[ref]` | a placed part's box `(x0, y0, x1, y1)` |
+| `board.edge_strips(w)` | no tracks within `w` mm of the edge; only for an outline of horizontal and vertical edges |
 | `board.blocked.append((x0, y0, x1, y1))` | keep the packer out of an area (a corridor for a pair) |
 | `recipes.usb_c_crossover(board, 'J1')` | joins the receptacle's two D+ and two D- pads (rotation 0 or 180 only); returns where to go on, below |
 | `recipes.lay(board, net, [p0, p1, ...], layer='F.Cu', width=0.2)` | a locked track, only if it clears every other net |
@@ -78,11 +80,19 @@ to the router. `examples/usb_led/board.py` lays a USB pair from a receptacle to 
 
 | Name | Example | Used by |
 |---|---|---|
-| `SETUP` | `{'layers': 2, 'rules': {...}, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
+| `FAB` | `'jlcpcb'` (default), `'pcbway'`, `'oshpark'`, or a JSON file next to the script (below) | check, schematic, layout, fab |
+| `SETUP` | `{'layers': 2, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
 | `ROUTE` | `{'engine': 'copper', 'ground': {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': 5.0, 'pads': 'solid_smd'}, 'gap_track': (0.2, 0.15)}`; also `passes`, `budget` (s), `time_limit` (s), `attempts` | route |
+| `CONSTRAINTS`, `MODEL` | `'constraints.json'`, `'enclosure.py:model'` | check, layout, interference |
 | `FAB_REFS` | `['Resistor_SMD:*']`: references on the silkscreen only where they fit | layout |
 | `FILES`, `DRU`, `check_schematic(design, report)` | project libraries, custom rules, an extra schematic gate | schematic, layout |
 | `OUTPUT` | `'boards'`: the build goes to `<scratch>/boards/<design name>` | all |
+
+`SETUP` takes `layers` (2 or 4), `planes` (`['In1.Cu']`), `layer_names`, `netclasses` (track, clearance, via diameter, via
+hole), `class_nets`, `rules` and `title`. Leave `rules` out: the fab gives them. Set one only to be stricter than the fab.
+
+A fab of your own is a JSON file that extends a known one, `{"extends": "jlcpcb", "label": "My house", "rules": {"min_track": 0.15}}`;
+the keys are those of `src/pcb_automation/data/fabs.json`. Its numbers must come from the fab's own page.
 
 Engines: `copper` (Copper's router, seconds on a small board), `freerouting` (Freerouting 1.9, slower,
 finishes dense boards), `freerouting+copper` (Copper's router on what Freerouting left).
@@ -90,6 +100,7 @@ finishes dense boards), `freerouting+copper` (Copper's router on what Freeroutin
 ## Look-ups
 
 ```
+pcba check boards/<name>/board.py   everything the check stage finds, in under a second
 pcba part MCU_ST_STM32F0:STM32F042F6Px --footprint Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm
 pcba parts "100nF 0603"
 pcba drc <board.kicad_pcb>          KiCad's DRC with parity on any board, with what fails

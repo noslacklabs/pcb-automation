@@ -40,7 +40,7 @@ def copy(built, tmp_path):
 
 def test_every_stage_passes_its_gate(built):
     out, report = built
-    assert report['ok'] and [report[stage]['ok'] for stage in pipeline.STAGES] == [True] * 5
+    assert report['ok'] and [report[stage]['ok'] for stage in pipeline.STAGES] == [True] * 6
     assert report['pipeline']['ran'] == list(pipeline.STAGES) and report['pipeline']['stopped_at'] is None
     assert (out / 'report.md').read_text(encoding='utf-8').startswith('# usb_led: PASS')
     saved = json.loads((out / 'pipeline.json').read_text(encoding='utf-8'))
@@ -137,7 +137,7 @@ def test_the_pipeline_stops_at_the_first_failed_gate_on_the_real_board(built, tm
     here = ROOT / 'examples' / 'usb_led'
     script.write_text(NO_LAYOUT.format(here=str(here), constraints=str(here / 'constraints.json')), encoding='utf-8')
     report = pipeline.run(script, out=tmp_path, stages=['layout', 'route', 'fab'])
-    assert report['stopped_at'] == 'layout' and report['ran'] == ['layout'] and not report['ok']
+    assert report['stopped_at'] == 'layout' and report['ran'] == ['check', 'layout'] and not report['ok']
     assert len(report['stages']['layout']['unplaced']) == 13 and 'route' not in report['stages']
     assert 'Stopped at **layout**' in (tmp_path / 'usb_led' / 'report.md').read_text(encoding='utf-8')
 

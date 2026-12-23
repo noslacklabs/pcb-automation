@@ -5,6 +5,7 @@
 
 Stages, in order, each with its own gate (judged by KiCad, or by the CAD kernel for the last):
 
+    check         the script against what the engine and the fab can do, in seconds (scope.py)
     schematic     intent -> Copper ops -> .kicad_sch; ERC, parity, parts (schematic.py)
     layout        mechanics, placement, hand-laid copper; DRC and schematic parity (layout.py)
     route         router(s), finish; DRC with parity, locked copper, planes (route.py)
@@ -12,7 +13,7 @@ Stages, in order, each with its own gate (judged by KiCad, or by the CAD kernel 
     interference  the board STEP inside the enclosure's CAD model (interference.py)
 
 The report goes to `<project>/pipeline.json` (every stage's full report) and `<project>/report.md`
-(one screen). A later stage can be run on its own (`stages=['route']`): it starts from what the
+(one screen). `check` always runs. A later stage can be run on its own (`stages=['route']`): it starts from what the
 earlier stages left in the project folder.
 
 A board script is a Python file that defines (names in capitals may also be functions of the same
@@ -36,11 +37,12 @@ import importlib.util
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from . import __version__, config, fabs
 
-STAGES = ('schematic', 'layout', 'route', 'fab', 'interference')
+STAGES = ('check', 'schematic', 'layout', 'route', 'fab', 'interference')
 REPORT, SUMMARY = 'pipeline.json', 'report.md'
 
 
@@ -59,7 +61,13 @@ def load(script):
     spec = importlib.util.spec_from_file_location(key, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[key] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:
+        del sys.modules[key]
+        lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == str(path)]
+        line = getattr(error, 'lineno', None) or (lines[-1] if lines else None)
+        raise PipelineError(f'{path.name} does not load: {type(error).__name__}: {error}' + (f' (line {line})' if line else '')) from error
     return module
 
 
@@ -72,6 +80,15 @@ def _get(module, name, default=None):
     return default
 
 
+def _layers(module):
+    """The copper layers of the script's SETUP; 2 when it does not say so sensibly (the check stage says what is wrong)."""
+    try:
+        layers = _get(module, 'setup', {}).get('layers', 2)
+        return layers if isinstance(layers, int) else 2
+    except Exception:
+        return 2
+
+
 class Board:
     """A board script and where its build goes."""
 
@@ -81,7 +98,7 @@ class Board:
         if not callable(getattr(self.m, 'design', None)):
             raise PipelineError(f'{self.script.name} defines no design()')
         self._design = None
-        self.fab = fabs.load(fab or _get(self.m, 'fab'), self.script.parent, (_get(self.m, 'setup') or {}).get('layers', 2))
+        self.fab = fabs.load(fab or _get(self.m, 'fab'), self.script.parent, _layers(self.m))
         self.parent = Path(out).resolve() if out else config.scratch_dir() / _get(self.m, 'output', 'builds')
 
     @property
@@ -130,6 +147,11 @@ class Board:
 
 
 # ---------------------------------------------------------------------------------- stages
+def _check(b, done, stages=STAGES, **_):
+    from . import scope
+    return scope.check(b, stages)
+
+
 def _schematic(b, done, redraw=True, **_):
     from . import schematic
     formats = fabs.formats(b.fab)
@@ -192,7 +214,7 @@ def _interference(b, done, **_):
     return report
 
 
-_RUN = {'schematic': _schematic, 'layout': _layout, 'route': _route, 'fab': _fab, 'interference': _interference}
+_RUN = {'check': _check, 'schematic': _schematic, 'layout': _layout, 'route': _route, 'fab': _fab, 'interference': _interference}
 
 
 # ---------------------------------------------------------------------------------- the run
@@ -223,10 +245,12 @@ def run(script, out=None, stages=None, engine=None, redraw=True, write=True, fab
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         raise PipelineError(f'unknown stage {", ".join(unknown)}; stages: {", ".join(STAGES)}')
-    stages = [s for s in STAGES if s in stages]
+    stages = [s for s in STAGES if s in stages or s == 'check']
+    write = write and len(stages) > 1    # the check alone builds nothing: the report of the last build stays
     earlier = {}
-    if stages[0] != STAGES[0] and (b.project / REPORT).is_file():     # only what comes before: the rest is redone
-        before = STAGES[:STAGES.index(stages[0])]
+    first = STAGES.index(stages[1]) if len(stages) > 1 else 0
+    if first > 1 and (b.project / REPORT).is_file():     # only what comes before: the rest is redone
+        before = STAGES[1:first]
         last = json.loads((b.project / REPORT).read_text(encoding='utf-8'))
         if last.get('fab', b.fab['name']) != b.fab['name']:
             raise PipelineError(f"the earlier stages were built for {last['fab']}, not for {b.fab['name']}: "
@@ -239,7 +263,7 @@ def run(script, out=None, stages=None, engine=None, redraw=True, write=True, fab
     for stage in stages:
         t1 = time.time()
         try:
-            result = _RUN[stage](b, report['stages'], engine=engine, redraw=redraw)
+            result = _RUN[stage](b, report['stages'], engine=engine, redraw=redraw, stages=stages)
         except Exception as error:      # a stage that cannot run is a failed gate, with the reason
             result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
         result['stage_seconds'] = round(time.time() - t1, 1)
@@ -267,6 +291,9 @@ def _line(stage, r):
     """One line of numbers per stage."""
     if 'error' in r and len(r) <= 3:
         return r['error']
+    if stage == 'check':
+        return (f"{r.get('parts')} parts, {r.get('nets')} nets, {r.get('layers')} layers, for {r.get('fab')}; "
+                f"{len(r.get('unproven', []))} unproven features") if r.get('parts') else ''
     if stage == 'schematic':
         erc, par, nums = r.get('erc', {}), r.get('parity', {}), r.get('part_numbers', {})
         text = (f"{r.get('parts')} parts, {r.get('nets')} nets; ERC {erc.get('errors')} errors, {erc.get('warnings')} warnings; "
@@ -373,6 +400,10 @@ def summary(report):
         stage = report['stopped_at']
         lines += ['', f'Stopped at **{stage}**:', '']
         lines += [f'- {p}' for p in _problems(stage, report['stages'][stage])] or ['- (see pipeline.json)']
+    c = report['stages'].get('check') or {}
+    if c.get('unproven') or c.get('notes'):
+        lines += ['', *[f'- Unproven: {u} (docs/supported-boards.md).' for u in c.get('unproven', [])],
+                  *[f'- Note: {n}.' for n in c.get('notes', [])]]
     f = report['stages'].get('fab')
     if f and f.get('files'):
         root = Path(report['project'])

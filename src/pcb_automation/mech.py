@@ -108,13 +108,17 @@ def validate(c):
     return out
 
 
-def load(path):
-    """Read and check a constraints file."""
+def read(path):
+    """A constraints file as it is written, unchecked."""
     try:
-        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        return json.loads(Path(path).read_text(encoding='utf-8'))
     except json.JSONDecodeError as error:
         raise MechError(f'{path}: not JSON ({error})') from error
-    return validate(data)
+
+
+def load(path):
+    """Read and check a constraints file."""
+    return validate(read(path))
 
 
 def dumps(c):

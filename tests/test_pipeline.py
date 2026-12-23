@@ -75,7 +75,7 @@ def test_the_run_stops_at_the_first_failed_gate(script, tmp_path, stages):
     calls, setting = stages
     setting['fail'] = 'layout'
     report = pipeline.run(script, out=tmp_path)
-    assert calls == ['schematic', 'layout'] and report['stopped_at'] == 'layout' and not report['ok']
+    assert calls == ['check', 'schematic', 'layout'] and report['stopped_at'] == 'layout' and not report['ok']
     assert 'route' not in report['stages']
     text = pipeline.summary(report)
     assert text.startswith('# tiny: FAIL') and 'Stopped at **layout**' in text and '- layout is broken' in text
@@ -106,7 +106,7 @@ def test_a_stage_that_cannot_run_is_a_failed_gate_with_its_reason(script, tmp_pa
     calls, setting = stages
     setting['boom'] = 'route'
     report = pipeline.run(script, out=tmp_path)
-    assert calls == ['schematic', 'layout', 'route'] and report['stopped_at'] == 'route'
+    assert calls == ['check', 'schematic', 'layout', 'route'] and report['stopped_at'] == 'route'
     assert report['stages']['route']['error'] == 'RuntimeError: route could not run'
 
 
@@ -117,9 +117,26 @@ def test_a_later_stage_starts_from_the_earlier_ones_and_redoes_the_rest(script, 
     calls.clear()
     setting['fail'] = 'route'
     report = pipeline.run(script, out=tmp_path / 'out', stages=['route', 'fab'])
-    assert calls == ['route'] and report['ran'] == ['route']
-    assert set(report['stages']) == {'schematic', 'layout', 'route'}       # the old fab result is not kept
-    assert '(earlier run)' in pipeline.summary(report).splitlines()[6]
+    assert calls == ['check', 'route'] and report['ran'] == ['check', 'route']                # the script may have changed
+    assert set(report['stages']) == {'check', 'schematic', 'layout', 'route'}       # the old fab result is not kept
+    lines = pipeline.summary(report).splitlines()
+    assert '(earlier run)' not in lines[6] and '(earlier run)' in lines[7] and '(earlier run)' in lines[8]
+
+
+def test_a_failed_check_stops_the_build_and_the_check_alone_leaves_the_last_report(script, tmp_path, stages):
+    calls, setting = stages
+    (tmp_path / 'out' / 'tiny').mkdir(parents=True)
+    pipeline.run(script, out=tmp_path / 'out')
+    saved = tmp_path / 'out' / 'tiny' / pipeline.REPORT
+    before = saved.read_text(encoding='utf-8')
+    setting['fail'] = 'check'
+    calls.clear()
+    assert not pipeline.run(script, out=tmp_path / 'out', stages=['check'])['ok'] and calls == ['check']
+    assert saved.read_text(encoding='utf-8') == before
+    calls.clear()
+    report = pipeline.run(script, out=tmp_path / 'out')
+    assert calls == ['check'] and report['stopped_at'] == 'check'
+    assert pipeline.summary(report).startswith('# tiny: FAIL') and '| schematic | not run |' in pipeline.summary(report)
 
 
 def test_the_fab_comes_from_the_script_or_the_command_and_cannot_change_halfway(script, tmp_path, stages):

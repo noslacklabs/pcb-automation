@@ -1,4 +1,4 @@
-"""`pcba`: `build` runs a board script through every stage and stops at the first failed gate; `bench`
+"""`pcba`: `build` runs a board script through every stage and stops at the first failed gate; `check` only reads it; `bench`
 routes the same boards with every engine; `doctor` shows what this machine has; `parity` compares a
 schematic with its declared netlist; `drc` is KiCad's verdict on a board; `part` and `parts` look up a
 symbol's pins and the fab's parts table when declaring a part.
@@ -50,6 +50,17 @@ def build(script, stages=None, engine=None, out=None, redraw=True, fab=None):
     report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw, fab=fab)
     print(pipeline.summary(report))
     print(f"report: {Path(report['project']) / pipeline.SUMMARY}")
+    return 0 if report['ok'] else 1
+
+
+def check(script, fab=None):
+    """Exit code 0 when nothing stands in the way of a build."""
+    from . import scope
+    report = scope.check(pipeline.Board(script, fab=fab), pipeline.STAGES)
+    print(f"{Path(script).name}: " + ('ok' if report['ok'] else f"{len(report['problems'])} problems"))
+    for kind, items in (('', report['problems']), ('unproven: ', report['unproven']), ('note: ', report['notes'])):
+        for item in items:
+            print(f'- {kind}{item}')
     return 0 if report['ok'] else 1
 
 
@@ -133,6 +144,9 @@ def main(argv=None):
     p.add_argument('--out', help='parent folder of the project (default: the scratch folder)')
     p.add_argument('--no-redraw', action='store_true', help="skip Copper's schematic redraw")
     p.add_argument('--fab', help=f"the board house: {', '.join(fabs.names())} or a JSON file next to the script (default: the board's FAB)")
+    p = commands.add_parser('check', help='what the engine and the fab make of a board script, in seconds, without building it')
+    p.add_argument('script', help="the board's Python script")
+    p.add_argument('--fab', help="the board house (default: the board's FAB)")
     p = commands.add_parser('part', help="a symbol's pin numbers and names from KiCad's library, against a footprint")
     p.add_argument('lib_id', help='Library:Symbol, e.g. Regulator_Linear:AP2112K-3.3')
     p.add_argument('--footprint', help='Library:Footprint whose pads the pins must have')
@@ -155,6 +169,8 @@ def main(argv=None):
     try:
         if args.command == 'build':
             return build(args.script, args.stage, args.engine, args.out, not args.no_redraw, args.fab)
+        if args.command == 'check':
+            return check(args.script, args.fab)
         if args.command == 'part':
             return part(args.lib_id, args.footprint)
         if args.command == 'parts':

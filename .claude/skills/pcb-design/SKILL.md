@@ -20,10 +20,11 @@ the heading of `report.md` is `PASS`, and not before (`PASS so far` means that s
 
 | Stage | What it does | Gate |
 |---|---|---|
-| schematic | intent → Copper ops → `.kicad_sch`, redrawn by Copper | KiCad ERC 0 errors; KiCad's netlist equals the declared one pin for pin; every part fitted from stock has an LCSC number that matches the fab's table |
+| check | reads the script, in seconds (`pcba check <board.py>` runs it alone) | no unknown key, net or part; nothing the engine cannot do (`docs/supported-boards.md`); nothing the fab cannot make |
+| schematic | intent → Copper ops → `.kicad_sch`, redrawn by Copper | KiCad ERC 0 errors; KiCad's netlist equals the declared one pin for pin; every fitted part has the number its fab orders by, and LCSC numbers match the table |
 | layout | footprints from the schematic, outline/holes/fixed parts from `constraints.json`, your `layout(board)` | every part placed; DRC 0 errors; no difference from the schematic |
 | route | Copper's router (or Freerouting), ground pours, finish | DRC 0 errors, 0 open connections, 0 parity differences; locked copper unchanged; no track on a plane |
-| fab | gerbers, drill, BOM, CPL (JLCPCB columns), board STEP, in the enclosure frame | the pack is complete and consistent |
+| fab | gerbers, drill, BOM, placement file as the fab wants them, board STEP, in the enclosure frame | the pack is complete and consistent |
 | interference | the board STEP inside the enclosure's build123d model | no overlap; the board where the outline says; every part has a 3D body |
 
 The report: `<scratch>/<OUTPUT>/<design name>/report.md` (one screen) and `pipeline.json` (everything).
@@ -36,7 +37,9 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 ## From a request to a passing board
 
 1. **Restate the design** in a few lines: blocks (power input, regulator, MCU, indicators, connectors),
-   supply nets, which parts the enclosure fixes, what is soldered by hand. Pick a short name
+   supply nets, which parts the enclosure fixes, what is soldered by hand, and the fab (`FAB`: `jlcpcb` unless the user
+   names `pcbway` or `oshpark`). Read `docs/supported-boards.md`: if the request needs something it refuses or does not
+   check (impedance, copper width for a current, heat), say so before designing. Pick a short name
    (lower case, underscores). Ask only about what you cannot choose sensibly yourself; say what you chose.
 2. **Copy the template**: `.claude/skills/pcb-design/template/` → `boards/<name>/` (`board.py`,
    `enclosure.py`). Change `Design('<name>')` and the title.
@@ -52,6 +55,8 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
      `d.not_assembled(ref)` is for parts nobody fits at the fab (holes, test pads, a header soldered by hand).
    - Supplies: `d.rail(...)` for nets drawn as power symbols; `d.power_flag(...)` on nets fed from a connector.
    - A repeated circuit is a function called once per instance: `sheet.block('LED2', led, drive='LED2')`.
+   - PCBWay orders by manufacturer part number: give every fitted part `MPN` (and `Manufacturer` when you know it). The
+     table's MPN is in the `pcba parts` output.
 4. **Run the schematic stage alone** until it passes:
    `... build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
 5. **The enclosure** (`enclosure.py`): set the board size, the holes, and fix the parts that sit in an
@@ -63,18 +68,21 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
    router (a USB pair) with `recipes`, then name those nets in `board.hand_laid`. See reference.md, "Layout".
 7. **Build everything.** Read `report.md`. Fix the first failed gate (table below) and rerun from that stage.
 8. **Finish** by quoting `report.md` to the user: every stage's gate and numbers, where the fab pack is, and
-   what was not verified (part numbers not in the table, stand-in bodies of typical size, rotations
-   without the fab's corrections).
+   what was not verified: part numbers not in the table, stand-in bodies of typical size, what the report lists as
+   unproven, and the rotations (corrected from a community table: the fab's preview decides).
 
 ## When a gate fails
 
 | Report says | Usual cause | Fix in the script |
 |---|---|---|
+| check: `unknown key`, `did you mean` | a typing error in SETUP, ROUTE or CONSTRAINTS | correct the key |
+| check: `... makes 0.15 mm or more` | a size below the fab's minimum | use a larger one; do not change the fab's numbers |
 | ERC `power_pin_not_driven` | a supply fed from a connector | `d.power_flag('VBUS', 'GND')` |
 | ERC `pin_not_connected` | a pin you meant to leave open | give it `None` |
 | parity differences | a pin number that is not the symbol's, two names for one net | `pcba part` again; one net name per net |
 | `nets with a single pin` | a misspelt net name | correct the name |
-| LCSC missing / mismatch | no number, or the number is another value or size | `pcba parts`; `consign` only when true |
+| part number missing / mismatch | no number, or the number is another value or size | `pcba parts`; `consign` only when true |
+| DRC naming a rule `JLCPCB: ...` (or the other fab) | two holes, a hole and copper, or a pad ring closer than the fab makes | move the parts or the via |
 | layout: `X is not placed` | the layout script does not place X | `board.put` or `board.place_near` |
 | layout: `pad N sits at (...)` | the enclosure's fixed part has the wrong rotation or anchor | fix `rot` / `anchor` in enclosure.py |
 | layout: packer has no room | board too small or blocked areas too large | move parts, enlarge the board |
@@ -82,7 +90,7 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 | route: locked copper changed | a recipe's net also routed by hand elsewhere | name the net in `board.hand_laid` |
 | layout or route: `DRC parity ...` | the layout script changed a pad's net, or the board is older than the schematic | the line names the pad and the net; rerun from the layout stage |
 | fab: `the board outline is at ...` | the board is older than `constraints.json` | rerun from the layout stage |
-| fab: BOM line without LCSC | a part neither stocked nor declared | see step 3 |
+| fab: BOM lines without a number | a part neither stocked nor declared | see step 3 |
 | interference: overlap A <-> B | a part hits the enclosure or another part | move the part, or change the enclosure |
 | interference: no 3D body | KiCad has no model for the part | add a stand-in body in `model()` (reference.md) |
 

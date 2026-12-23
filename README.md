@@ -44,7 +44,9 @@ See [docs/status-phase4.md](docs/status-phase4.md) and [docs/bench.md](docs/benc
 | `kicad` | ERC, DRC (with schematic parity) and netlist from `kicad-cli`; `pcba drc` | working |
 | `intent` | parts and pin-to-net connections, sheets, repeated blocks; emits ops per sheet and the expected netlist | working |
 | `parity` | KiCad's netlist against the expected one, as a library and as `pcba parity` | working |
-| `parts` | every assembled part has an LCSC number; numbers checked against a JLCPCB table | working, offline table only |
+| `scope` | the `check` stage: what a board script asks for against what the engine supports ([docs/supported-boards.md](docs/supported-boards.md)) | working |
+| `fabs` | the board houses as data: JLCPCB, PCBWay, OSH Park or a JSON file of your own; limits as KiCad rules | working |
+| `parts` | every assembled part has the number its fab orders by; LCSC numbers checked against a JLCPCB table | working, offline table only |
 | `copper` | the one adapter around the pinned Copper release | project creation, `apply_ops`, `sch_tidy`, the parts table, the router |
 | `schematic` | write the sheet hierarchy, fill it through Copper, redraw it, then ERC, parity and parts | working |
 | `worker` | run a function in KiCad's Python (pcbnew) as a separate process, with a time limit and a log | working |
@@ -54,9 +56,9 @@ See [docs/status-phase4.md](docs/status-phase4.md) and [docs/bench.md](docs/benc
 | `layout` | schematic + constraints + a board's layout script → unrouted board, judged by KiCad | working |
 | `route` | one interface over Copper's router and Freerouting (or both in turn), the same finish, the same judge | working |
 | `cleanup` | the finish after any router: ground pours and stitching, shorts, gap closing, silkscreen references | working |
-| `fab` | gerbers, drill, BOM and CPL in JLCPCB's columns, board STEP, all from the drill origin; the pack's own gate | working |
+| `fab` | gerbers, drill, BOM and placement file as the fab wants them, board STEP, all from the drill origin; the pack's own gate | working |
 | `interference` | the board STEP inside the enclosure's build123d model: overlaps, board position, parts without a body | working |
-| `pipeline` | `pcba build <board.py>`: the five stages in order, stopping at the first failed gate; `report.md` | working |
+| `pipeline` | `pcba build <board.py>`: the check and the five stages in order, stopping at the first failed gate; `report.md` | working |
 | `bench` | `pcba bench`: every routing engine on the same unrouted boards, the same finish and judge | working |
 | `library` | `pcba part` (a symbol's pins against a footprint's pads), `pcba parts` (the offline JLCPCB table) | working |
 | agent skill | `.claude/skills/pcb-design/`: the flow, the board-script contract, a template board | working |
@@ -102,7 +104,7 @@ Four kinds of test:
 - `copper` tests build the example and the skill's template through every stage of the pipeline and let KiCad
   (and the CAD kernel) judge each one. Skipped without KiCad or Copper. They take about six minutes; the Freerouting test is skipped when
   Freerouting is not configured.
-- `test_ic_tester.py` reads an ic-tester checkout (`[ic_tester] repo`) and is skipped without one. It never
+- `test_ic_tester.py` reads an ic-tester checkout (`[boards.ic_tester] repo`) and is skipped without one. It never
   writes there.
 
 ## The example board
@@ -117,12 +119,14 @@ is committed as `examples/usb_led/expected_nets.json`, its mechanical constraint
 ```
 
 (or `python examples/usb_led/board.py`) writes the KiCad project to `.scratch/examples/usb_led/`, with
-`report.md` and `pipeline.json` beside it (about a minute and a half). The stages:
+`report.md` and `pipeline.json` beside it (about a minute and a half). First the script is **checked**, in seconds
+and without KiCad: unknown keys, nets and parts that do not exist, features the engine does not have, sizes the fab does
+not make (`pcba check <board.py>` does only this). Then the stages:
 
 1. **schematic**: the root sheet gets one sheet symbol per declared sheet, and Copper fills each sheet from one
    batch of ops; Copper's `sch_tidy` redraws each sheet, with KiCad's netlist of the whole project exported
    before and after (if anything differs, the sheet is put back and the build fails). Gate: KiCad's ERC, the
-   parity check and the LCSC check;
+   parity check and the part numbers;
 2. **layout**: one footprint per schematic part, linked to its symbol; the outline, the screw holes, the
    receptacle, the SWD header and the LEDs where the enclosure puts them (and locked); the rest placed by
    `layout()`; the USB pair laid by hand and locked. Gate: everything placed, no DRC error, no difference
@@ -130,7 +134,7 @@ is committed as `examples/usb_led/expected_nets.json`, its mechanical constraint
 3. **route**: Copper's router (`--engine freerouting` for the other one), ground pours on both layers, then
    KiCad's DRC once more. Gate: no error, no open connection, no difference from the schematic, and the
    hand-laid copper unchanged;
-4. **fab**: gerbers and drill files (zipped), BOM and CPL in JLCPCB's columns, KiCad's placement file and the
+4. **fab**: gerbers and drill files (zipped), BOM and placement file in the fab's columns, KiCad's own placement file and the
    board STEP, all from the drill origin, which is the enclosure's corner. Gate: a complete, consistent pack;
 5. **interference**: the board STEP inside the enclosure's build123d model (`enclosure.py`: base with standoffs,
    lid with three light pipes and a boss, the USB-C opening). Gate: no overlap, the board where the outline
@@ -144,13 +148,22 @@ The command exits non-zero if a gate fails. Generated KiCad files are output and
 
 asks KiCad's DRC about any board and lists what fails.
 
+### The fab
+
+`FAB = 'jlcpcb'` in the script (the default), `'pcbway'`, `'oshpark'` or a JSON file next to it; `--fab` overrides it for
+one build. The fab gives the design rules a script does not set, and a script may be stricter but not looser. Its published
+minimums, each with the page and date it was read ([data/fabs.json](src/pcb_automation/data/fabs.json)), go into the board as KiCad rules.
+It also decides the BOM and placement columns, the part number that is needed (`LCSC` for JLCPCB, `MPN` for PCBWay, none for
+OSH Park, which sends bare boards) and the drill files. File formats and JLCPCB's rotation corrections come from
+Copper's profiles. The corrections are a community table: look at the fab's placement preview before paying.
+
 How a design is declared:
 
 - A net name means one net in the whole design. A net on one sheet is drawn with local labels, a net on
   several sheets with global labels, a rail (`d.rail('GND', '+3V3')`) with power symbols.
 - A repeated circuit is a function, called once per instance: `sheet.block('LED2', led, drive='LED2')`.
   Inside, `b.net('A')` is a net of that instance (`LED2_A`) and `b.ref('R')` the next free reference.
-- Every part carries an `LCSC` field, or is named in `d.not_assembled(...)` (nobody fits it at the fab: DNP on
+- Every part carries the field its fab orders by (`LCSC`, or `MPN` for PCBWay), or is named in `d.not_assembled(...)` (nobody fits it at the fab: DNP on
   the schematic, so it is left out of the BOM and CPL) or `d.consign(...)` (fitted from parts we send).
 
 How a board is laid out:
@@ -167,7 +180,7 @@ How a board is laid out:
 ## The ic-tester board
 
 [boards/ic_tester/board.py](boards/ic_tester/board.py) builds the 436-part ic-tester board with this code,
-from an ic-tester checkout named in `local.toml` (`[ic_tester] repo`). Nothing of that design is copied here
+from an ic-tester checkout named in `local.toml` (`[boards.ic_tester] repo`). Nothing of that design is copied here
 and nothing is written to the checkout: its description, enclosure constants, placement and footprints
 are read from there.
 
