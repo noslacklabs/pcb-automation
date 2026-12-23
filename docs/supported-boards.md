@@ -7,25 +7,26 @@ the list in seconds, before KiCad starts (`pcba check <board.py>` runs it alone)
 - **Unproven**: the engine may do it, but no board has shown it. The build runs, and the report lists it.
 - **Refused**: the engine cannot do it. The build stops with the reason.
 
-"Capability boards" are the small ones in `tests/boards/`; the test suite builds them.
+`two_side`, `quad` and `planes4` are small boards in `tests/boards/`. motor_driver, sensor_node and rp2040_board are the
+acceptance boards in `boards/` ([acceptance.md](acceptance.md)). The test suite builds all of them.
 
 ## Supported
 
 | Feature | Limits | Shown by |
 |---|---|---|
-| Copper layers | 2 or 4 | example, ic-tester, `planes4` |
-| Planes on inner layers | any number of them, one net each, solid over the board | ic-tester (one), `planes4` (ground and supply) |
+| Copper layers | 2 or 4 | example, motor_driver, ic-tester, rp2040_board |
+| Planes on inner layers | any number of them, one net each, solid over the board | ic-tester (one), rp2040_board (ground and supply) |
 | Ground pours on the outer layers | one ground net, stitched and with stray pieces tied down | example, ic-tester |
-| Parts on the front and on the back | through-hole parts count on both sides | `two_side` |
+| Parts on the front and on the back | through-hole parts count on both sides | sensor_node, `two_side` |
 | Symbols of several units | | `quad` (LM324) |
 | Schematics over several sheets | nets join by name, as global labels or power symbols | example, ic-tester |
-| Outline | one polygon with horizontal, vertical and 45° edges | example (45° corners), ic-tester |
-| Lead pitch | 0.5 mm and wider | ic-tester |
+| Outline | one polygon with horizontal, vertical and 45° edges | sensor_node (two cut corners), example, ic-tester |
+| Lead pitch | 0.4 mm and wider | rp2040_board (QFN-56), ic-tester (0.5 mm) |
 | Vias | through vias | all |
 | Mechanics | mounting holes, parts fixed by the enclosure, keep-outs, all in the enclosure's frame | example, ic-tester |
-| Hand-laid copper | locked before routing and proved unchanged after it; USB 2.0 full speed at a 16-pin receptacle | example, ic-tester |
+| Hand-laid copper | locked before routing and proved unchanged after it; USB 2.0 full speed at a 16-pin receptacle, copper areas and wide tracks, the sense pair of a shunt | example, motor_driver, rp2040_board, ic-tester |
 | Size | up to 436 parts | ic-tester |
-| Fabs | JLCPCB and PCBWay with assembly, OSH Park as bare boards, or a JSON file of your own | `two_side` for all three |
+| Fabs | JLCPCB and PCBWay with assembly, OSH Park as bare boards, or a JSON file of your own | sensor_node (PCBWay), `two_side` for all three |
 
 ## Unproven
 
@@ -33,7 +34,7 @@ The report lists these; the gates still judge the result.
 
 - 6 copper layers.
 - An outline with edges at other angles than 45° and 90°. (`board.edge_strips` refuses any sloped edge.)
-- Lead pitch under 0.5 mm.
+- Lead pitch under 0.4 mm.
 - Ball-grid parts. There is no fan-out recipe for them.
 - A second ground net. Pours and stitching know one; a second one needs its own copper in `layout`.
 

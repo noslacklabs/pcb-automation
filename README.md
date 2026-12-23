@@ -31,17 +31,20 @@ One command runs it all and stops at the first failed gate:
 
 ## Status
 
-Phase 4 of 4: one command builds a board from its script through five gates (ERC and parity, DRC after
-layout, DRC with parity after routing, the fab pack, the interference check); the bench compares the
-routing engines on the same boards; a Claude Code skill (`.claude/skills/pcb-design/`) teaches the flow.
-See [docs/status-phase4.md](docs/status-phase4.md) and [docs/bench.md](docs/bench.md) (and phases
-[3](docs/status-phase3.md), [2](docs/status-phase2.md), [1](docs/status-phase1.md)), and
+Phase 5 is done (version 0.5.0): one command builds a board from its script through five gates (ERC and parity, DRC
+after layout, DRC with parity after routing, the fab pack, the interference check), and a Claude Code skill
+(`.claude/skills/pcb-design/`) teaches the flow. Three boards of different kinds, designed by fresh agents from a
+short request, pass it: a motor driver, a two-sided sensor node and an RP2040 board
+([docs/acceptance.md](docs/acceptance.md)). None of them has been manufactured.
+[docs/supported-boards.md](docs/supported-boards.md) says what the engine can and cannot do.
+See [docs/status-phase5.md](docs/status-phase5.md) and [docs/bench.md](docs/bench.md) (and phases
+[4](docs/status-phase4.md), [3](docs/status-phase3.md), [2](docs/status-phase2.md), [1](docs/status-phase1.md)), and
 [docs/evaluation.md](docs/evaluation.md) for the phase 0 evaluation of Copper that the plan rests on.
 
 | Module | What it does | State |
 |---|---|---|
 | `config` | machine paths from environment variables or `local.toml` | working |
-| `kicad` | ERC, DRC (with schematic parity) and netlist from `kicad-cli`; `pcba drc` | working |
+| `kicad` | ERC, DRC (with schematic parity) and netlist from `kicad-cli`; `pcba drc`, `pcba render` (a picture of each side) | working |
 | `intent` | parts and pin-to-net connections, sheets, repeated blocks; emits ops per sheet and the expected netlist | working |
 | `parity` | KiCad's netlist against the expected one, as a library and as `pcba parity` | working |
 | `scope` | the `check` stage: what a board script asks for against what the engine supports ([docs/supported-boards.md](docs/supported-boards.md)) | working |
@@ -60,7 +63,7 @@ See [docs/status-phase4.md](docs/status-phase4.md) and [docs/bench.md](docs/benc
 | `interference` | the board STEP inside the enclosure's build123d model: overlaps, board position, parts without a body | working |
 | `pipeline` | `pcba build <board.py>`: the check and the five stages in order, stopping at the first failed gate; `report.md` | working |
 | `bench` | `pcba bench`: every routing engine on the same unrouted boards, the same finish and judge | working |
-| `library` | `pcba part` (a symbol's pins against a footprint's pads), `pcba parts` (the offline JLCPCB table) | working |
+| `library` | `pcba part` (a symbol's pins against a footprint's pads, and where they are), `pcba parts` (the offline JLCPCB table, by words or number) | working |
 | agent skill | `.claude/skills/pcb-design/`: the flow, the board-script contract, a template board | working |
 
 ## Setup
@@ -164,7 +167,8 @@ How a design is declared:
 - A repeated circuit is a function, called once per instance: `sheet.block('LED2', led, drive='LED2')`.
   Inside, `b.net('A')` is a net of that instance (`LED2_A`) and `b.ref('R')` the next free reference.
 - Every part carries the field its fab orders by (`LCSC`, or `MPN` for PCBWay), or is named in `d.not_assembled(...)` (nobody fits it at the fab: DNP on
-  the schematic, so it is left out of the BOM and CPL) or `d.consign(...)` (fitted from parts we send).
+  the schematic, so it is left out of the BOM and CPL) or `d.consign(...)` (fitted, but without a number of the fab: the
+  BOM names its MPN, and whoever orders picks it by hand or sends it).
 
 How a board is laid out:
 
@@ -237,7 +241,7 @@ requires the check to fail on that copy, which shows that the check can fail on 
 src/pcb_automation/   the package
 examples/usb_led/     the example board (intent, enclosure model, constraints, expected netlist, layout)
 .claude/skills/       the Claude Code skill (pcb-design) and its template board
-boards/ic_tester/     the ic-tester board, built from an ic-tester checkout
+boards/               the three acceptance boards, and ic_tester/, built from an ic-tester checkout
 tests/                pytest
 eval/phase0/          the phase 0 experiment scripts (kept as a record; not part of the package)
 docs/                 evaluation and status notes
