@@ -29,6 +29,26 @@ One command runs it all and stops at the first failed gate:
 .venv/Scripts/python -m pcb_automation build examples/usb_led/board.py
 ```
 
+## What comes out
+
+Three boards that agents designed from a short request, built with one command each. They pass every gate; none has been
+manufactured yet, so these are KiCad's 3D views and not photographs.
+
+| Motor driver | RP2040 board | Sensor node, back |
+|---|---|---|
+| ![Motor driver](docs/images/motor_driver-3d.png) | ![RP2040 board](docs/images/rp2040_board-3d.png) | ![Sensor node with its coin cell holder](docs/images/sensor_node-3d-back.png) |
+
+The motor driver on its way through the stages: the schematic, the routed copper, and the board in its enclosure with
+the wires that have to fit through the openings.
+
+![The motor driver's schematic in KiCad](docs/images/kicad-schematic-editor.png)
+
+| Routed copper | Enclosure check |
+|---|---|
+| ![Copper of the motor driver](docs/images/motor_driver-copper.png) | ![The motor driver in its opened enclosure](docs/images/motor_driver-enclosure.png) |
+
+All the schematics, boards and enclosures, and KiCad and Freerouting at work: [docs/gallery.md](docs/gallery.md).
+
 ## Status
 
 Phase 5 is done (version 0.5.0): one command builds a board from its script through five gates (ERC and parity, DRC

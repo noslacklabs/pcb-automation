@@ -10,6 +10,8 @@ What they found wrong on the way was worth 21 changes to the engine and a rewrit
 What a pass means: KiCad finds no error, the board is the one that was declared, the fab pack is complete and the board
 fits its box. It does not mean that the circuit works. See "What nobody has checked" below before ordering one.
 
+[gallery.md](gallery.md) shows their schematics, copper, 3D views and enclosures.
+
 ## The requests
 
 As given, written before any of the boards existed:
@@ -54,7 +56,7 @@ The numbers are the same as on the frozen engine: the routes did not change.
 | Engine changes needed to pass | 0 | 0 | 0 |
 | Engine changes made afterwards because of it | 7 | 7 | 7 |
 
-The three worked at the same time on the same frozen commit (`b7f23e5`), so there is no "last board" that profited from
+The three worked at the same time on the same frozen commit (`1142243`), so there is no "last board" that profited from
 the others' findings, as the plan had it. The plan's target for the last board, no engine change, is met by all three in
 the sense that they passed without one. That the skill now saves a fresh session those findings has not been tried.
 
