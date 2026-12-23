@@ -55,6 +55,9 @@ def test_the_report_is_described_line_by_line():
         'error clearance: Via [GND] on F.Cu - B.Cu',
         'parity missing_footprint: Missing footprint R3 (10k)',
         'unrouted unconnected_items: Pad 1 [/MCU/NRST] of C5 on F.Cu / Pad 4 [/MCU/NRST] of U2 on F.Cu']
+    edge = {'type': 'silk_edge_clearance', 'severity': 'warning', 'items': [{'description': 'Segment of J1 on F.Silkscreen'}]}
+    assert kicad.describe_warnings({'violations': [edge, *BROKEN['violations'], edge, edge, edge, edge]}) == [
+        'silk_edge_clearance (5): Segment of J1 on F.Silkscreen', 'silk_over_copper (1)']      # each item once, no errors
     many = {'violations': [BROKEN['violations'][1]] * 5}
     assert kicad.describe_drc(many, limit=2)[-1] == 'error: 3 more'
 

@@ -112,6 +112,16 @@ def test_the_bom_has_the_fabs_columns():
         fab.bom_table(bom, {**WAY, 'bom': [['Price', '{price}']]})
 
 
+def test_a_part_without_the_fabs_number_carries_its_manufacturer_number_in_the_bom():
+    """JLCPCB's BOM has no column for it, and a line with neither says only "20mR"."""
+    bom = [{**line, 'mpn': 'WSK2512R0200FEA'} if line['refs'] == ['L1'] else line for line in fab.parse_bom(BOM)]
+    lines = fab.bom_table(bom, JLC, consigned=['L1']).splitlines()
+    assert lines[3].startswith('"1.0uH, WSK2512R0200FEA","L1"') and lines[2].startswith('"USB-C","J1"')
+    named = [{**bom[2], 'value': '20mR WSK2512R0200FEA'}]
+    assert fab.bom_table(named, JLC, consigned=['L1']).splitlines()[1].startswith('"20mR WSK2512R0200FEA","L1"')
+    assert pack(bom=bom)['mpn_of'] == {'L1': 'WSK2512R0200FEA'}
+
+
 def test_a_fab_that_orders_by_manufacturer_number_needs_that_number():
     """Mutation: a BOM that is complete for JLCPCB and not for PCBWay."""
     result = pack(field='MPN', label='MPN')

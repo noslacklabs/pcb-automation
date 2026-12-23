@@ -128,7 +128,10 @@ def bom_table(bom, formats, parts=None, consigned=()):
     for i, line in enumerate(bom, 1):
         mounts = sorted({MOUNT[m] for r in line['refs'] if (m := (parts or {}).get(r, {}).get('mount'))})
         sent = all(r in set(consigned) for r in line['refs'])
-        rows.append({**line, 'item': i, 'refs': ','.join(line['refs']), 'part': line.get(number, ''), 'supplier': line['lcsc'],
+        value = line['value']           # without the fab's number, the manufacturer's is all there is to go by
+        if not line.get(number) and line['mpn'] and line['mpn'] not in value:
+            value = f"{value}, {line['mpn']}"
+        rows.append({**line, 'value': value, 'item': i, 'refs': ','.join(line['refs']), 'part': line.get(number, ''), 'supplier': line['lcsc'],
                      'mount': ', '.join(mounts), 'supplier_notes': '; '.join(filter(None, ['supplied by the customer' if sent else '', line.get('notes')]))})
     return table(formats['bom'], rows, quote=True)
 
@@ -192,7 +195,8 @@ def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, fiel
     if not step:
         problems.append('no board STEP')
     return {'ok': not problems, 'problems': problems, 'bom_lines': len(bom or []), 'placed': len(cpl),
-            'without_number': bare, 'outside_outline': outside}
+            'without_number': bare, 'mpn_of': {r: line['mpn'] for line in bom or [] for r in line['refs'] if r in bare},
+            'part_label': label, 'outside_outline': outside}
 
 
 def export(pcb, out=None, consigned=(), step=True, outline=None, house=None, corners=None):

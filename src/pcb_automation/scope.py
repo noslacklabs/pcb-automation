@@ -17,7 +17,7 @@ import inspect
 import re
 from pathlib import Path
 
-from . import fabs, geometry, mech
+from . import config, fabs, geometry, kicad, mech
 
 # the names a board script may define (pipeline.py), each also as a function in lower case
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
@@ -27,7 +27,7 @@ GROUND = ('net', 'layers', 'stitch', 'pads')
 PADS = ('thermal', 'solid_smd', 'solid')
 MAX_LAYERS = 6                  # keep-outs and plane handling know four inner layers
 PROVEN_LAYERS = (2, 4)
-PROVEN_PITCH = 0.5              # mm; the finest lead pitch a finished board has had
+PROVEN_PITCH = 0.4              # mm; the finest lead pitch a finished board has had
 REFUSED = {'cut-outs in the outline': ('cutout', 'cutouts', 'cut_outs', 'slots', 'inner', 'openings'),
            'arcs in the outline': ('arc', 'arcs', 'radius', 'fillet', 'corner_radius'),
            'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
@@ -188,6 +188,32 @@ def _parts(design):
     return out
 
 
+def _footprints(design, own, model):
+    """(problems, notes): footprints a stock library of KiCad does not have, and parts without a 3D model that the
+    enclosure's file does not name. `own`: the project brings libraries, which are not read here. Nothing is said
+    where KiCad is not installed."""
+    try:
+        stock = kicad.footprint_dir()
+    except config.ConfigError:
+        return [], []
+    problems, bare, modelled = [], [], {}
+    text = model.read_text(encoding='utf-8') if model and model.is_file() else None
+    for part in design.parts.values():
+        lib, _, name = part.footprint.partition(':')
+        folder = stock / f'{lib}.pretty'
+        if not (folder / f'{name}.kicad_mod').is_file():
+            if folder.is_dir() and not own:
+                near = difflib.get_close_matches(name, [f.stem for f in folder.glob('*.kicad_mod')], 1, 0.6)
+                problems.append(f'{part.ref}: KiCad has no footprint {part.footprint}' + (f', did you mean {near[0]}?' if near else ''))
+        elif text is not None:
+            if part.footprint not in modelled:
+                modelled[part.footprint] = kicad.footprint_has_no_body(part.footprint) or kicad.footprint_model(part.footprint) is not None
+            if not modelled[part.footprint] and not re.search(rf"['\"]{re.escape(part.ref)}\b", text):
+                bare.append(part.ref)
+    return problems, [f"KiCad has no 3D model for {', '.join(bare)}, and {model.name} does not name "
+                      f"{'it' if len(bare) == 1 else 'them'}: the interference stage needs a stand-in body"] if bare else []
+
+
 def _function(target):
     """What is wrong with a 'file.py:function' target, without running the file; None when it is there."""
     where, _, name = target.rpartition(':')
@@ -219,8 +245,13 @@ def check(board, stages=()):
     bad, more, notes, copper = _setup(setup, nets)
     problems += bad or fabs.problems(setup, board.fab)
     unproven += _parts(design) + more
-    problems += [f'FILES: {f} does not exist' for f in _value(m, 'files', problems, (list, tuple), 'a list') or [] if not Path(f).exists()]
+    files = _value(m, 'files', problems, (list, tuple), 'a list') or []
+    problems += [f'FILES: {f} does not exist' for f in files if not Path(f).exists()]
     later = set(stages) - {'check', 'schematic'}
+    target = board.target('model') if 'interference' in later else None
+    where = Path(target.rpartition(':')[0]) if target else None
+    bad, more = _footprints(design, bool(files), where if where and where.suffix == '.py' else None)
+    problems, notes = problems + bad, notes + more
     if later:
         if not callable(getattr(m, 'layout', None)):
             problems.append('the script defines no layout(board)')
@@ -238,9 +269,7 @@ def check(board, stages=()):
             except (OSError, ValueError) as error:
                 problems.append(f'CONSTRAINTS: {error}')
         problems += _route(_value(m, 'route', problems) or {}, nets, copper)
-    if 'interference' in later:
-        target = board.target('model')
-        wrong = _function(target) if target else None
-        problems += [wrong] if wrong else []
+    wrong = _function(target) if target else None
+    problems += [wrong] if wrong else []
     return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'fab': board.fab['label'],
             'parts': len(design.parts), 'nets': len(nets), 'layers': setup.get('layers', 2)}

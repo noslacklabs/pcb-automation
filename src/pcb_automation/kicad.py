@@ -83,10 +83,11 @@ def drc_report(pcb, parity=True, refill=False, save=False):
 def drc(pcb, parity=True, refill=False):
     """KiCad's DRC on a board, all severities, with schematic parity unless `parity=False`.
 
-    The counts of parse_drc, and 'lines': what fails, in KiCad's words (the first ten of each kind).
+    The counts of parse_drc, and in KiCad's words 'lines', what fails (the first ten of each kind), and
+    'warning_lines', what does not.
     """
     report = drc_report(pcb, parity, refill)
-    return {**parse_drc(report), 'lines': describe_drc(report, limit=10)}
+    return {**parse_drc(report), 'lines': describe_drc(report, limit=10), 'warning_lines': describe_warnings(report)}
 
 
 def describe_drc(report, limit=30):
@@ -99,6 +100,21 @@ def describe_drc(report, limit=30):
             lines.append(f"{kind} {v.get('type', '')}: {what}")
         if len(items) > limit:
             lines.append(f'{kind}: {len(items) - limit} more')
+    return lines
+
+
+def describe_warnings(report, limit=4):
+    """The warnings of a raw DRC report, one line per kind: 'silk_edge_clearance (2): Segment of J1 on F.Silkscreen'."""
+    kinds = {}
+    for v in report.get('violations', []):
+        if v['severity'] == 'warning':
+            what = ' / '.join(i.get('description', '') for i in v.get('items', []))
+            kinds.setdefault(v['type'], []).append(what)
+    lines = []
+    for kind, found in sorted(kinds.items()):
+        named = list(dict.fromkeys(filter(None, found)))
+        more = f'; and {len(named) - limit} more' if len(named) > limit else ''
+        lines.append(f'{kind} ({len(found)})' + (': ' if named else '') + '; '.join(named[:limit]) + more)
     return lines
 
 
@@ -215,6 +231,11 @@ def _footprint(footprint):
 def footprint_pads(footprint):
     """Pad names of a stock footprint given as 'Library:Name'. Unnamed (mechanical) pads are left out."""
     return set(re.findall(r'\(pad "([^"]+)"', _footprint(footprint)))
+
+
+def footprint_has_no_body(footprint):
+    """True for a hole or a test pad: KiCad leaves it out of the placement files, so nobody looks for its body."""
+    return bool(re.search(r'\(attr [^)]*exclude_from_pos_files', _footprint(footprint)))
 
 
 def footprint_model(footprint):

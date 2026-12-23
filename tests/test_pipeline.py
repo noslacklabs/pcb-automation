@@ -112,6 +112,26 @@ def test_the_report_names_what_a_person_has_to_verify():
     assert 'not in the placement file, as PCBWay asks for through-hole parts: J1.' in text
 
 
+def test_the_report_gives_names_and_not_only_counts():
+    """The motor driver's report counted what a person has to look at; the names were in pipeline.json."""
+    report = {'board': 'b', 'started': '', 'versions': {}, 'project': '.', 'ran': [], 'ok': True, 'stages': {
+        'route': {'ok': True, 'finish': {'vias_in_pads': ['Q1.2']}, 'drc': {'warnings': 2, 'warning_lines': ['silk_edge_clearance (2): J1']}},
+        'fab': {'ok': True, 'fab': 'JLCPCB', 'files': {'bom': 'x.csv'}, 'corrected': {'U3': 'rule', 'C1': 'rule'},
+                'part_label': 'LCSC number', 'without_number': ['F1', 'U1'], 'mpn_of': {'F1': '0451005.MRL', 'U1': ''}}}}
+    text = pipeline.summary(report)
+    assert 'KiCad warns of silk_edge_clearance (2): J1.' in text
+    assert 'A via had to go into a solder pad: Q1.2.' in text
+    assert 'C1, U3 are turned or moved' in text
+    assert 'No LCSC number: F1 (0451005.MRL), U1 (no MPN either).' in text
+
+
+def test_a_track_on_a_plane_layer_is_given_as_the_reason():
+    """The route gate fails on it, and the report once said only "see pipeline.json"."""
+    r = {'ok': False, 'drc': {'errors': 0, 'lines': []}, 'tracks_on_plane_layers': {
+        'layers': ['In1.GND', 'In2.3V3'], 'segments': 79, 'nets': 2, 'by_net': {'GPIO1': [70, 60.0], 'RUN': [9, 4.0]}}}
+    assert pipeline._problems('route', r) == ['79 tracks on the plane layers In1.GND, In2.3V3, of 2 nets: GPIO1, RUN']
+
+
 def test_a_stage_that_cannot_run_is_a_failed_gate_with_its_reason(script, tmp_path, stages):
     calls, setting = stages
     setting['boom'] = 'route'

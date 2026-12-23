@@ -209,6 +209,12 @@ def test_a_copper_area_takes_a_net_by_its_short_name_and_refuses_one_that_is_not
     assert "net 'SWX': 0 nets of that name" in out['refused']
 
 
+def test_a_declared_plane_without_a_pour_is_a_problem_of_the_layout(tmp_path):
+    """Mutation: SETUP names two planes and layout() pours one. It used to surface after routing, without a reason."""
+    assert job('unpoured_plane', tmp_path) == [
+        "In2.Cu is declared as a plane in SETUP and layout() pours nothing on it: board.pour(net, 'In2.Cu')"]
+
+
 def test_a_signal_track_on_a_plane_layer_is_counted(tmp_path):
     """Mutation: KiCad's DRC accepts a signal track on a ground plane; the route gate needs this count."""
     out = job('plane_track', tmp_path)

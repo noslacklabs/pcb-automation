@@ -338,6 +338,14 @@ def fanout(pcb):
             'nets_of_vias': snap['stats']['vias_by_net'], 'plane_tracks': snap['plane_tracks']}
 
 
+def unpoured_plane(pcb):
+    from pcb_automation import layout
+    board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'GND'})}, layers=4, planes=['In1.Cu', 'In2.Cu'])
+    board.pour('GND', 'In1.Cu')
+    board.rule_area('no tracks', 1, 1, 5, 5, tracks=True, layers=('In2.Cu',))         # an area is not a pour
+    return layout.unpoured(board, ['In1.Cu', 'In2.Cu'])
+
+
 def plane_track(pcb):
     """A signal track on a plane layer: KiCad's DRC accepts it, stats.plane_tracks has to count it."""
     board = _board(pcb, {'R1': part(R0603, {1: 'A', 2: 'B'})}, layers=4, planes=['In1.Cu'])

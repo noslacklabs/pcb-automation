@@ -357,6 +357,10 @@ def _problems(stage, r):
     if stage == 'route':
         if r.get('finish', {}).get('left_open'):
             found.append('left open: ' + ', '.join(map(str, r['finish']['left_open'][:10])))
+        planes = r.get('tracks_on_plane_layers') or {}
+        if planes.get('segments'):
+            found.append(f"{planes['segments']} tracks on the plane layers {', '.join(planes['layers'])}, of {planes['nets']} nets: "
+                         + ', '.join(sorted(planes['by_net'])[:10]))
         if not r.get('locked_copper', {}).get('survived', True):
             found.append(f"locked copper changed: {r['locked_copper']['missing']} items missing")
     return found
@@ -365,7 +369,11 @@ def _problems(stage, r):
 def _to_verify(stages):
     """By name, what the numbers of the report could not verify: a person has to."""
     nums, solid = (stages.get('schematic') or {}).get('part_numbers', {}), stages.get('interference') or {}
-    lines = []
+    route, lines = stages.get('route') or {}, []
+    lines += [f'- KiCad warns of {w}.' for w in (route.get('drc') or {}).get('warning_lines', [])]
+    if (route.get('finish') or {}).get('vias_in_pads'):
+        lines.append('- A via had to go into a solder pad: ' + ', '.join(route['finish']['vias_in_pads'])
+                     + '. Solder can run down its hole: ask the fab to fill it, or make room beside the pad.')
     if nums.get('unknown'):
         lines.append(f"- {nums.get('label', 'Part number')} not verified (not in the offline table): " + ', '.join(nums['unknown'][:30])
                      + (f" and {len(nums['unknown']) - 30} more" if len(nums['unknown']) > 30 else '') + '.')
@@ -377,12 +385,17 @@ def _to_verify(stages):
 def _before_ordering(f):
     """What the person who orders the board should know, from the fab stage's report."""
     lines = list(f.get('extra_cost', []))
+    if f.get('without_number') and f.get('files', {}).get('bom'):
+        mpn = f.get('mpn_of', {})
+        lines.append(f"No {f.get('part_label', 'part number')}: "
+                     + ', '.join(f"{r} ({mpn.get(r) or 'no MPN either'})" for r in f['without_number'][:30])
+                     + f". Pick each of them on {f['fab']}'s page when ordering, or send the parts.")
     if f.get('not_in_placement'):
         lines.append(f"In the BOM and not in the placement file, as {f['fab']} asks for through-hole parts: "
                      + ', '.join(f['not_in_placement'][:20]) + '.')
     if f.get('corrected'):
-        lines.append(f"{len(f['corrected'])} parts are turned or moved in the placement file by {f['fab']}'s correction table "
-                     '(pipeline.json, `corrected`).')
+        lines.append(', '.join(sorted(f['corrected'])[:30]) + (f" and {len(f['corrected']) - 30} more" if len(f['corrected']) > 30 else '')
+                     + f" are turned or moved in the placement file by {f['fab']}'s correction table.")
     if f.get('off_centre'):
         lines.append("Placed by KiCad's anchor, which is not the middle of the pads; look at these in the fab's preview: "
                      + ', '.join(f['off_centre'][:20]))

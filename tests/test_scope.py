@@ -7,6 +7,7 @@ import pytest
 from pcb_automation import __main__ as cli
 from pcb_automation import pipeline, scope
 
+R0603 = 'Resistor_SMD:R_0603_1608Metric'
 GOOD = {
     'design': """
         d = Design('tiny')
@@ -107,8 +108,8 @@ def test_the_fab_decides_what_is_too_small(judge):
 @pytest.mark.parametrize('changes, what', [
     ({'SETUP': "{'layers': 6}"}, '6 copper layers'),
     ({'CONSTRAINTS': "{'outline': [[0, 0], [20, 0], [20, 6], [18, 10], [0, 10]]}"}, 'an outline with edges at other angles'),
-    ({'design': GOOD['design'].replace('R_0603_1608Metric', 'QFN-56-1EP_7x7mm_P0.4mm')}, 'lead pitch under 0.5 mm: R1'),
-    ({'design': GOOD['design'].replace('R_0603_1608Metric', 'BGA-64_5x5mm_P0.5mm')}, 'ball-grid parts: R1'),
+    ({'design': GOOD['design'].replace(R0603, 'Package_DFN_QFN:QFN-48-1EP_5x5mm_P0.35mm_EP3.7x3.7mm')}, 'lead pitch under 0.4 mm: R1'),
+    ({'design': GOOD['design'].replace(R0603, 'Package_BGA:Alliance_TFBGA-54_8x8mm_Layout9x9_P0.8mm')}, 'ball-grid parts: R1'),
     ({'design': GOOD['design'].replace("2: 'LED'}", "2: 'AGND'}")}, 'more than one ground net (AGND, GND)'),
 ])
 def test_what_no_board_has_shown_is_listed_and_does_not_stop_the_build(judge, changes, what):
@@ -130,6 +131,27 @@ def test_a_pattern_that_matches_no_net_is_a_note(judge):
 def test_a_part_fixed_outside_the_board_is_a_note(judge):
     report = judge(CONSTRAINTS=OUTLINE % "'fixed': [{'ref': 'J1', 'at': [40, 5]}]")
     assert report['ok'] and report['notes'] == ['CONSTRAINTS: J1 is fixed at (40, 5), outside the outline']
+
+
+@pytest.mark.kicad
+def test_a_footprint_kicad_does_not_have_is_refused(judge):
+    """Mutation: a misspelt footprint of a stock library. It used to surface in the layout stage."""
+    report = judge(design=GOOD['design'].replace('R_0603_1608Metric', 'R_0603_1608Metrik'))
+    assert not report['ok'] and report['problems'] == [
+        'R1: KiCad has no footprint Resistor_SMD:R_0603_1608Metrik, did you mean R_0603_1608Metric?']
+
+
+@pytest.mark.kicad
+def test_a_part_without_a_3d_model_that_the_enclosure_does_not_name_is_a_note(judge, tmp_path):
+    """The interference stage fails on it, after everything else has run."""
+    fuse = GOOD['design'].replace(R0603, 'Fuse:Fuse_Littelfuse-NANO2-451_453').replace("'R1'", "'F1'")
+    (tmp_path / 'box.py').write_text('def model(board):\n    return {}\n', encoding='utf-8')
+    report = judge(design=fuse, MODEL="'box.py:model'")
+    assert report['ok'] and report['notes'] == ['KiCad has no 3D model for F1, and box.py does not name it: '
+                                                'the interference stage needs a stand-in body']
+    (tmp_path / 'box.py').write_text("def model(board):\n    return {'stand_ins': ['F1']}\n", encoding='utf-8')
+    assert judge(design=fuse, MODEL="'box.py:model'")['notes'] == []
+    assert judge(design=fuse)['notes'] == []                                    # no enclosure, nothing to check
 
 
 def test_a_script_that_does_not_load_names_the_line(judge, tmp_path, capsys):

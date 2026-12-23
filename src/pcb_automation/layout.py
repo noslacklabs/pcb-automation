@@ -30,6 +30,15 @@ def unrouted_copy(pcb):
     return pcb.parent / 'routing' / f'{pcb.stem}.unrouted.kicad_pcb'
 
 
+def unpoured(board, planes):
+    """The layers SETUP reserves for a plane on which the layout script poured nothing. A router stays off such a layer,
+    and every net that counts on it stays open or gets tracks there."""
+    from .board import layer_id
+    zones = [z for z in board.b.Zones() if not z.GetIsRuleArea()]
+    return [f"{name} is declared as a plane in SETUP and layout() pours nothing on it: board.pour(net, '{name}')"
+            for name in planes if not any(z.IsOnLayer(layer_id(name)) for z in zones)]
+
+
 def _build(sch, pcb, constraints, script=None, setup=None, dru=None, fab_refs=(), silk=(0.8, 0.15)):
     """The worker's side of `build`. Runs in KiCad's Python."""
     from .board import Board
@@ -43,6 +52,7 @@ def _build(sch, pcb, constraints, script=None, setup=None, dru=None, fab_refs=()
         report['script'] = worker.resolve(script)(board)
     for ref in board.unplaced():
         board.problems.append(f'{ref} is not placed')
+    board.problems += unpoured(board, (setup or {}).get('planes') or ())
     board.save(dru)
     return {**report, **board.summary(), 'hand_laid': list(getattr(board, 'hand_laid', []))}
 

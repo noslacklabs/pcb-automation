@@ -102,7 +102,7 @@ def check_drc(board, with_parity=True):
     result = kicad.parse_drc(report)
     print(f"{pcb.name}: {result['errors']} errors, {result['unrouted']} open connections, "
           + (f"{result['parity']} differences from the schematic, " if with_parity else '') + f"{result['warnings']} warnings")
-    for line in kicad.describe_drc(report):
+    for line in kicad.describe_drc(report) + [f'warning {w}' for w in kicad.describe_warnings(report)]:
         print('  ' + line)
     return 0 if result['ok'] else 1
 
