@@ -122,4 +122,9 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # The job is done and its result is on disk. Python would now take pcbnew's objects apart, and on Linux (KiCad 10.0.4,
+    # Python 3.13) that crashes after a job that removed tracks: leave without it.
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
