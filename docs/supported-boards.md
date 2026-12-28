@@ -25,6 +25,8 @@ acceptance boards in `boards/` ([acceptance.md](acceptance.md)). The test suite 
 | Vias | through vias | all |
 | Mechanics | mounting holes, parts fixed by the enclosure, keep-outs, all in the enclosure's frame | example, ic-tester |
 | Hand-laid copper | locked before routing and proved unchanged after it; USB 2.0 full speed at a 16-pin receptacle, copper areas and wide tracks, the sense pair of a shunt | example, motor_driver, rp2040_board, ic-tester |
+| Copper width against current | the paths a script declares in `CURRENTS`; IPC-2221, through pours and vias | motor_driver, rp2040_board |
+| Ratings of parts | voltage and power between nets with a declared voltage; ripple, ESR, voltage and power a script asks for | motor_driver, rp2040_board, sensor_node |
 | Size | up to 436 parts | ic-tester |
 | Fabs | JLCPCB and PCBWay with assembly, OSH Park as bare boards, or a JSON file of your own | sensor_node (PCBWay), `two_side` for all three |
 
@@ -52,6 +54,6 @@ them either.
 
 - Controlled impedance, length matching, and pairs faster than USB full speed.
 - RF, and antennas other than a module's own.
-- Whether copper is wide enough for its current, whether a part gets too hot, and creepage at mains voltage.
+- Currents and ratings the script does not declare, whether a part gets too hot, and creepage at mains voltage.
 - Whether the circuit does what it should. ERC and the netlist comparison check that the schematic is the one that was
   declared, not that the design is right.

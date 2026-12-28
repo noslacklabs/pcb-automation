@@ -99,6 +99,7 @@ def design():
             {1: '+3V3', 2: 'SWDIO', 3: 'SWCLK', 4: 'GND'})
     d.not_assembled('J2')
 
+    d.volts(VBUS=5.5, **{'+3V3': 3.4})
     d.power_flag('VBUS', 'GND')          # fed from the connector, not from a power-output pin
     return d.validate()
 

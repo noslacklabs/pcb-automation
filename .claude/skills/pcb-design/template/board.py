@@ -3,7 +3,7 @@
     python -m pcb_automation build boards/<name>/board.py
 
 The pipeline reads the names below (see pcb_automation/pipeline.py for the full list): design(),
-CONSTRAINTS, layout(board), SETUP, ROUTE, MODEL, OUTPUT, and optionally FAB_REFS, FILES, DRU.
+CONSTRAINTS, layout(board), SETUP, ROUTE, MODEL, OUTPUT, and optionally CURRENTS, FAB_REFS, FILES, DRU.
 """
 
 from pathlib import Path
@@ -25,6 +25,7 @@ def design():
     d.part('C1', 'Device:C', '1uF', C0603, {1: '+5V', 2: 'GND'}, LCSC='C15849')
     d.part('R1', 'Device:R', '1k', R0603, {1: '+5V', 2: 'LED_A'}, LCSC='C21190')
     d.part('D1', 'Device:LED', 'red', 'LED_SMD:LED_0603_1608Metric', {1: 'GND', 2: 'LED_A'}, LCSC='C2286')
+    d.volts(**{'+5V': 5.5})                                       # its highest voltage: C1's rating is checked against it
     d.power_flag('+5V', 'GND')                                    # fed from a connector: ERC needs a PWR_FLAG
     return d.validate()
 

@@ -55,7 +55,8 @@ Phase 5 is done (version 0.5.0): one command builds a board from its script thro
 after layout, DRC with parity after routing, the fab pack, the interference check), and a Claude Code skill
 (`.claude/skills/pcb-design/`) teaches the flow. Three boards of different kinds, designed by fresh agents from a
 short request, pass it: a motor driver, a two-sided sensor node and an RP2040 board
-([docs/acceptance.md](docs/acceptance.md)). None of them has been manufactured.
+([docs/acceptance.md](docs/acceptance.md)). Their circuits have been compared with the datasheets, which found two wrong
+parts, both corrected ([docs/datasheets.md](docs/datasheets.md)). None of them has been manufactured.
 [docs/supported-boards.md](docs/supported-boards.md) says what the engine can and cannot do.
 See [docs/status-phase5.md](docs/status-phase5.md) and [docs/bench.md](docs/bench.md) (and phases
 [4](docs/status-phase4.md), [3](docs/status-phase3.md), [2](docs/status-phase2.md), [1](docs/status-phase1.md)), and
@@ -76,8 +77,10 @@ See [docs/status-phase5.md](docs/status-phase5.md) and [docs/bench.md](docs/benc
 | `board` | a board under construction: footprints linked to their symbols, frame, rules, placement, packer, zones | working |
 | `mech` | outline, holes, fixed parts and keep-outs from a CAD constraints file; drill origin in the CAD frame | working |
 | `recipes` | hand-laid copper as code, locked: USB-C crossover, Kelvin pair, ground fan-out, stub vias | working |
+| `ratings` | parts against what the circuit asks of them: voltage, power, ripple, ESR | working |
 | `layout` | schematic + constraints + a board's layout script → unrouted board, judged by KiCad | working |
 | `route` | one interface over Copper's router and Freerouting (or both in turn), the same finish, the same judge | working |
+| `ampacity` | the finished copper against the amperes a script declares (IPC-2221), through pours and vias | working |
 | `cleanup` | the finish after any router: ground pours and stitching, shorts, gap closing, silkscreen references | working |
 | `fab` | gerbers, drill, BOM and placement file as the fab wants them, board STEP, all from the drill origin; the pack's own gate | working |
 | `interference` | the board STEP inside the enclosure's build123d model: overlaps, board position, parts without a body | working |
@@ -105,6 +108,12 @@ Needs KiCad 10 and [uv](https://docs.astral.sh/uv/). The environment is built on
 
 The `cad` extra is build123d (with its CAD kernel, about 300 MB) for the interference stage. It can also live
 in another environment: set `[cad] python` in `local.toml`.
+
+**Linux** works too: tried on 2026-12-28 in the image `kicad/kicad:10.0.4-full`, whose system Python has `pcbnew`. Make the
+environment with `uv venv .venv --python /usr/bin/python3 --system-site-packages`, use `.venv/bin/python` in the commands, and
+leave `[kicad] bin` out. In an image where KiCad has never been opened, copy `/usr/share/kicad/template/fp-lib-table` and
+`sym-lib-table` to `~/.config/kicad/10.0/` first, or every part gets a warning about its library. All tests passed there except those
+that need Freerouting or an ic-tester checkout, which were skipped.
 
 The routing stage can also use Freerouting 1.9 (Java 17 or newer): set `[freerouting] jar` and `java` in
 `local.toml`. It is optional; Copper's router is the default engine. On Windows Freerouting is started on a
@@ -149,14 +158,14 @@ not make (`pcba check <board.py>` does only this). Then the stages:
 1. **schematic**: the root sheet gets one sheet symbol per declared sheet, and Copper fills each sheet from one
    batch of ops; Copper's `sch_tidy` redraws each sheet, with KiCad's netlist of the whole project exported
    before and after (if anything differs, the sheet is put back and the build fails). Gate: KiCad's ERC, the
-   parity check and the part numbers;
+   parity check, the part numbers and the ratings of the parts;
 2. **layout**: one footprint per schematic part, linked to its symbol; the outline, the screw holes, the
    receptacle, the SWD header and the LEDs where the enclosure puts them (and locked); the rest placed by
    `layout()`; the USB pair laid by hand and locked. Gate: everything placed, no DRC error, no difference
    from the schematic;
 3. **route**: Copper's router (`--engine freerouting` for the other one), ground pours on both layers, then
-   KiCad's DRC once more. Gate: no error, no open connection, no difference from the schematic, and the
-   hand-laid copper unchanged;
+   KiCad's DRC once more. Gate: no error, no open connection, no difference from the schematic, the
+   hand-laid copper unchanged, and copper wide enough for the currents the script declares (`CURRENTS`);
 4. **fab**: gerbers and drill files (zipped), BOM and placement file in the fab's columns, KiCad's own placement file and the
    board STEP, all from the drill origin, which is the enclosure's corner. Gate: a complete, consistent pack;
 5. **interference**: the board STEP inside the enclosure's build123d model (`enclosure.py`: base with standoffs,

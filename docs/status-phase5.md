@@ -64,8 +64,10 @@ ran 36 minutes and left one connection, which Copper's router closed; the first 
 - **No separately started `claude` sessions.** The three boards were designed by subagents with a fresh context.
 - **The boards were designed side by side**, not one after the other, so it is not shown that a later board needs fewer
   changes. The skill as it is now has not been given to a fresh session.
-- **Nobody has built any of these boards**, and the circuits were not checked against the datasheets.
-- **Copper width, heat, impedance and whether the circuit works** stay outside of what the engine checks.
+- **Nobody has built any of these boards.** The circuits were checked against the datasheets on 2026-12-28, after this phase:
+  [datasheets.md](datasheets.md).
+- **Heat, impedance and whether the circuit works** stay outside of what the engine checks. Copper width against a declared
+  current, and the ratings of parts, are checked since 2026-12-28.
 - **The parts table is offline and JLCPCB's.** For another fab most special parts cannot be verified.
 - **PCBWay's rotation convention** is not published; the report says to confirm it with them.
 
@@ -73,5 +75,5 @@ ran 36 minutes and left one connection, which Copper's router closed; the first 
 
 1. The license: the repository on GitHub is public and has none.
 2. Reporting the two Copper bugs upstream (F1, F6).
-3. KiCad: stay on 10.0.3 or update.
+3. KiCad: stay on 10.0.3 or update. The three acceptance boards also pass every gate on 10.0.4 (Linux, 2026-12-28).
 4. Whether the parts check may go online. It would verify the parts the offline table does not have.

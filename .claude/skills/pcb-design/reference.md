@@ -7,11 +7,13 @@ d = Design('name', title='...')            # name: the project folder and file n
 d.rail('GND', '+3V3')                       # supply nets, drawn with power symbols, joined on every sheet
 s = d.sheet('Power', 'power.kicad_sch', 'USB-C input and 3.3 V')   # optional hierarchy; then parts go on sheets
 s.part('U1', 'Regulator_Linear:AP2112K-3.3', 'AP2112K-3.3', 'Package_TO_SOT_SMD:SOT-23-5',
-       {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C23380830')
+       {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C51118')
 s.block('LED1', led, drive='LED1')          # led(b, drive): b.part(b.ref('R'), ...), b.net('A') -> 'LED1_A'
 d.not_assembled('J2')                       # DNP: out of BOM and CPL, still on the board and in the STEP
 d.consign('U9')                             # no number of the fab: in BOM (by its MPN) and CPL; picked by hand or sent
 d.power_flag('VBUS', 'GND')                 # nets fed from outside (ERC)
+d.volts(VBUS=5.5, **{'+3V3': 3.4})          # highest working voltages: capacitors and resistors between them are rated
+d.need('C1', 'ripple', at_least=0.75, why='PWM', rated=2.3, source='EEH-ZA, 13-Dec-19')   # what one part has to stand
 return d.validate()
 ```
 
@@ -21,6 +23,8 @@ return d.validate()
   assembler in PCBWay's BOM (`Notes='do not wash'`).
 - A net on one sheet is drawn with local labels, on several sheets with global labels, a rail with power
   symbols. A design with sheets keeps all its parts on sheets.
+- `need(ref, quantity, at_least=, at_most=)`: `quantity` is `volts`, `watts`, `ripple` (A r.m.s.) or `esr` (ohm). The rating comes
+  from the parts table when it states one, else from `rated`, which needs its `source`. The report names what nobody rates.
 - Stock libraries only, unless `FILES` lists the project's own library folders and tables.
 
 ## Mechanics (`enclosure.py` → `constraints.json`)
@@ -108,10 +112,10 @@ not fit between two pins. What worked: supply pins run inwards to 0.45/0.2 mm vi
 pad, a second supply as a ring there, ground vias in the exposed pad between its paste openings, the decoupling
 capacitors outside, and the signals left to the router. JLCPCB charges more for vias under 0.3 mm holes: the report says so.
 
-**Amperes** (as `boards/motor_driver`). The engine does not check copper width. IPC-2221's formula, for 35 um copper on an
+**Amperes** (as `boards/motor_driver`). Declare them in `CURRENTS` (below), and the route stage measures the finished copper. IPC-2221's formula, for 35 um copper on an
 outer layer and 10 degrees more: 1 A 0.3 mm, 2 A 0.8 mm, 3 A 1.4 mm, 5 A 2.8 mm. Lay such a path as locked wide tracks
 (`recipes.lay(..., width=2.4)`), put a `copper_zone` over them, name the nets in `board.hand_laid`, use several vias where it
-changes layer, and tell the user that nothing has checked it.
+changes layer (a 0.3 mm via carries about 0.8 A), and do not forget the way back through ground.
 
 **A shunt's sense pair.** `kelvin_pair` lays an L from each sense pad to the amplifier's pin right below or above it, on
 the front, with nothing else on the two nets. The two inputs must therefore sit side by side, facing the shunt, under
@@ -124,6 +128,7 @@ the gap between its pads: a TSSOP-8 INA240 or an MSOP-10 INA226 fits, a SOIC-8 I
 | `FAB` | `'jlcpcb'` (default), `'pcbway'`, `'oshpark'`, or a JSON file next to the script (below) | check, schematic, layout, fab |
 | `SETUP` | `{'layers': 2, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
 | `ROUTE` | `{'engine': 'copper', 'ground': {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': 5.0, 'pads': 'solid_smd'}, 'gap_track': (0.2, 0.15)}`; also `passes`, `budget` (s), `time_limit` (s), `attempts` | route |
+| `CURRENTS` | `{'rise': 10, 'paths': [('VIN', 3.0, 'J1', 'F1'), ('GND', 3.0, 'U1', 'J1')]}`: net, amperes r.m.s., from, to (a part, or a pad as `U1.33`); `outer` and `inner` copper in um | check, route |
 | `CONSTRAINTS`, `MODEL` | `'constraints.json'`, `'enclosure.py:model'` | check, layout, interference |
 | `FAB_REFS` | `['Resistor_SMD:*']`: references on the silkscreen only where they fit | layout |
 | `FILES`, `DRU`, `check_schematic(design, report)` | project libraries, custom rules, an extra schematic gate | schematic, layout |

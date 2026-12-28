@@ -8,7 +8,9 @@ frozen at one commit. Then every finding was fixed and every board was built aga
 What they found wrong on the way was worth 21 changes to the engine and a rewrite of parts of the skill.
 
 What a pass means: KiCad finds no error, the board is the one that was declared, the fab pack is complete and the board
-fits its box. It does not mean that the circuit works. See "What nobody has checked" below before ordering one.
+fits its box. It does not mean that the circuit works. On 2026-12-28 the circuits were compared with the datasheets: two of the
+three had a part that was wrong for its job, and both are corrected ([datasheets.md](datasheets.md)). See "What nobody has
+checked" below before ordering one.
 
 [gallery.md](gallery.md) shows their schematics, copper, 3D views and enclosures.
 
@@ -44,7 +46,8 @@ the schematic, 0 DRC errors, 0 open connections, hand-laid copper unchanged, no 
 | Solids in the enclosure check | 43 | 20 | 41 |
 | Minutes, five boards building at once | 2.0 | 1.8 | 2.5 |
 
-The numbers are the same as on the frozen engine: the routes did not change.
+The numbers are the same as on the frozen engine: the routes did not change. They did not change on 2026-12-28 either, with the
+parts replaced and on KiCad 10.0.4 under Linux: the new parts have the old footprints and places.
 
 ## How the agents got there
 
@@ -109,12 +112,14 @@ close several gaps in one round. The ic-tester board did, and a small test board
 
 No board has been ordered, assembled or powered.
 
-- **The circuits come from memory**, the agents' and in one later reading mine, not from the datasheets. Pin numbers come
-  from KiCad's symbols.
-- **Part numbers.** motor_driver: F1, R1, U1 and U2 have no LCSC number, only the manufacturer's. sensor_node: the numbers
-  of BT1, U1, U2 and J1 are not in the offline table. Stock and price were not looked up for any part.
-- **Current and heat** on motor_driver: copper widths were chosen for 3 A and nothing verifies them.
-- **The crystal circuit** of rp2040_board: its capacitors and series resistor were calculated, not measured.
+- **The circuits were read, not measured.** They agree with the datasheets now ([datasheets.md](datasheets.md), which also lists
+  what only the makers' drawings show). Whether the boards work is still open.
+- **Part numbers.** The offline table does not have motor_driver's C1, C2, F1, R1, U1 and U2, sensor_node's BT1, U1, U2 and J1,
+  and rp2040_board's U3 and Y1. Their numbers come from LCSC's pages, those of sensor_node from the makers. Stock and price were
+  not looked up for any part.
+- **Heat** on motor_driver. The copper is wide enough for 3 A and 10 degrees more, which the route stage now measures; how warm
+  the bridge and Q1 get is not known.
+- **The crystal circuit** of rp2040_board is Raspberry Pi's own now, and has not been tried on this layout.
 - **The 5V pin of rp2040_board** is the USB supply itself. Feeding it while USB is plugged in puts the two supplies against
   each other.
 - **Bodies KiCad has no model for** are boxes of typical size: J1, J2, R1, F1 (motor_driver), U2 (sensor_node), J1, SW1,

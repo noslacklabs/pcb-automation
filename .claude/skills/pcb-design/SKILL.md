@@ -21,9 +21,9 @@ the heading of `report.md` is `PASS`, and not before (`PASS so far` means that s
 | Stage | What it does | Gate |
 |---|---|---|
 | check | reads the script, in seconds (`pcba check <board.py>` runs it alone) | no unknown key, net or part; nothing the engine cannot do (`docs/supported-boards.md`); nothing the fab cannot make |
-| schematic | intent → Copper ops → `.kicad_sch`, redrawn by Copper | KiCad ERC 0 errors; KiCad's netlist equals the declared one pin for pin; every fitted part has the number its fab orders by, and LCSC numbers match the table |
+| schematic | intent → Copper ops → `.kicad_sch`, redrawn by Copper | KiCad ERC 0 errors; KiCad's netlist equals the declared one pin for pin; every fitted part has the number its fab orders by, and LCSC numbers match the table; no part is asked for more than its rating |
 | layout | footprints from the schematic, outline/holes/fixed parts from `constraints.json`, your `layout(board)` | every part placed; DRC 0 errors; no difference from the schematic |
-| route | Copper's router (or Freerouting), ground pours, finish | DRC 0 errors, 0 open connections, 0 parity differences; locked copper unchanged; no track on a plane |
+| route | Copper's router (or Freerouting), ground pours, finish | DRC 0 errors, 0 open connections, 0 parity differences; locked copper unchanged; no track on a plane; copper wide enough for `CURRENTS` |
 | fab | gerbers, drill, BOM, placement file as the fab wants them, board STEP, in the enclosure frame | the pack is complete and consistent |
 | interference | the board STEP inside the enclosure's build123d model | no overlap; the board where the outline says; every part has a 3D body |
 
@@ -39,18 +39,24 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 1. **Restate the design** in a few lines: blocks (power input, regulator, MCU, indicators, connectors),
    supply nets, which parts the enclosure fixes, what is soldered by hand, and the fab (`FAB`: `jlcpcb` unless the user
    names `pcbway` or `oshpark`). Read `docs/supported-boards.md`: if the request needs something it refuses or does not
-   check (impedance, copper width for a current, heat), say so before designing. Pick a short name
+   check (impedance, heat), say so before designing. Pick a short name
    (lower case, underscores). Ask only about what you cannot choose sensibly yourself; say what you chose.
 2. **Copy the template**: `.claude/skills/pcb-design/template/` → `boards/<name>/` (`board.py`,
    `enclosure.py`). Change `Design('<name>')` and the title.
 3. **Declare every part** in `design()` (see [reference.md](reference.md), "Intent"). For each part:
+   - Read the maker's datasheet, and the reference design where there is one, before you use a circuit you remember. Pins, values
+     and part numbers can all agree and the part can still be wrong: two of the three boards here had one
+     (`docs/datasheets.md`). Look at what the part has to stand, not only at its value: ripple in a bulk capacitor behind a PWM,
+     the ESR a crystal oscillator allows, voltage, power. Declare it with `d.volts` and `d.need`; note the document and its
+     revision. If you cannot open a datasheet, say so to the user.
    - `pcba part <Lib:Symbol> --footprint <Lib:Footprint>` prints the symbol's pin numbers and names from
      KiCad's own library and checks that every pin has a pad. Name pins by these numbers. A datasheet's
      pin-out is not enough: KiCad's symbol may number differently.
    - Every pin gets a net name or `None` (deliberately open). A net with one pin is refused: it is
      almost always a typo.
    - `pcba parts "10k 0603"` searches the fab's parts table (offline), also by number (`pcba parts C25804`). Use the LCSC
-     number it shows. If the part is not in the table, do not invent a number: use one you can name a source for, or
+     number it shows. The table does not name the maker, and another maker's copy can carry the original's part number with
+     lower limits: read the ratings in the description. If the part is not in the table, do not invent a number: use one you can name a source for, or
      give the part its `MPN` and declare it `d.consign(ref)`: it has no number of the fab, the BOM names the MPN
      instead, and whoever orders picks it on the fab's page or sends it. The report lists these; tell the user.
      `d.not_assembled(ref)` is for parts nobody fits at the fab (holes, test pads, a header soldered by hand).
@@ -94,6 +100,8 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 | `nets with a single pin` | a misspelt net name | correct the name |
 | part number missing / mismatch | no number, or the number is another value or size | `pcba parts`; with no number to be had, its `MPN` and `consign` (step 3) |
 | check: `no 3D model for ..., and enclosure.py does not name` (a note) | the interference stage will fail on it | a stand-in body in `model()` (reference.md) |
+| schematic: `the part is rated ...` | a part below what `d.volts` or `d.need` asks for | another part; correct the need only if it was wrong |
+| route: `the copper carries ... A` | a path in `CURRENTS` has a narrow place or too few vias | wider hand-laid copper, a `copper_zone`, more vias where it changes layer |
 | DRC naming a rule `JLCPCB: ...` (or the other fab) | two holes, a hole and copper, or a pad ring closer than the fab makes | move the parts or the via |
 | layout: `X is not placed` | the layout script does not place X | `board.put` or `board.place_near` |
 | layout: `pad N sits at (...)` | the enclosure's fixed part has the wrong rotation or anchor | fix `rot` / `anchor` in enclosure.py |
