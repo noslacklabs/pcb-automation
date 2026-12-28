@@ -31,7 +31,7 @@ def test_the_committed_constraints_are_the_enclosures(name):
 
 # ---------------------------------------------------------------------- every stage
 EXPECTED = {        # parts placed by the fab, without its number, stand-in bodies
-    'motor_driver': (31, ['F1', 'R1', 'U1', 'U2'], ['F1', 'J1', 'J2', 'R1']),
+    'motor_driver': (31, [], ['F1', 'J1', 'J2', 'R1']),
     'sensor_node': (14, [], ['U2']),
     'rp2040_board': (34, [], ['J1', 'SW1', 'SW2']),
 }

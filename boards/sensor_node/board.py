@@ -76,6 +76,7 @@ def design():
     d.part('J1', 'Connector_Generic:Conn_01x05', 'SWD', 'Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical',
            {1: 'VDD', 2: 'SWCLK', 3: 'GND', 4: 'SWDIO', 5: 'NRST'}, MPN='61300511121', Manufacturer='Wurth Elektronik')
 
+    d.volts(VDD=3.6, VBAT=3.6)
     d.power_flag('VDD', 'GND')           # fed from the cell, through a diode: no power output pin on either net
     return d.validate()
 

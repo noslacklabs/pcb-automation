@@ -93,6 +93,8 @@ class Design(_Scope):
         self.rails = []
         self.unassembled = []
         self.consigned = []
+        self.working_volts = {}         # net -> its highest working voltage
+        self.needs = []                 # what single parts have to stand (ratings.py)
         self._counters = {}
 
     def sheet(self, name, file=None, title=''):
@@ -151,6 +153,27 @@ class Design(_Scope):
         """Parts the assembler fits from parts we send (not stocked by the fab): no LCSC number, still in BOM and CPL."""
         self.consigned += [r for r in refs if r not in self.consigned]
 
+    def volts(self, **nets):
+        """The highest working voltage of nets, to ground: `d.volts(VBUS=5.5, **{'+12V': 16})`. Capacitors and resistors
+        between such nets are then compared with their ratings (ratings.py). GND is 0."""
+        for net, value in nets.items():
+            if not isinstance(value, (int, float)):
+                raise IntentError(f'volts: {net} needs a number, not {value!r}')
+        self.working_volts.update(nets)
+
+    def need(self, ref, quantity, at_least=None, at_most=None, rated=None, source=None, why=''):
+        """What one part has to stand, and its rating where the parts table does not state it: `rated`, read in `source`
+        (document, revision, page). `quantity`: volts, watts, ripple (A r.m.s.) or esr (ohm). See ratings.py."""
+        from .ratings import QUANTITIES
+        if quantity not in QUANTITIES:
+            raise IntentError(f'need {ref}: unknown quantity {quantity!r}; known: {", ".join(QUANTITIES)}')
+        if at_least is None and at_most is None:
+            raise IntentError(f'need {ref} {quantity}: give at_least or at_most')
+        if rated is not None and not source:
+            raise IntentError(f'need {ref} {quantity}: a rating needs the source it was read in')
+        self.needs.append({'ref': ref, 'quantity': quantity, 'at_least': at_least, 'at_most': at_most, 'rated': rated,
+                           'source': source, 'why': why})
+
     def nets(self):
         """{net: [(ref, pin)]} in declaration order."""
         nets = {}
@@ -178,11 +201,12 @@ class Design(_Scope):
         single = sorted(f'{net} ({pins[0][0]}.{pins[0][1]})' for net, pins in nets.items() if len(pins) == 1)
         if single:
             raise IntentError('nets with a single pin: ' + ', '.join(single))
-        for what, names in (('power flag', self.power_flags), ('rail', self.rails)):
+        for what, names in (('power flag', self.power_flags), ('rail', self.rails), ('volts', self.working_volts)):
             unknown = [n for n in names if n not in nets]
             if unknown:
                 raise IntentError(f'{what} on undeclared nets: ' + ', '.join(unknown))
-        for what, refs in (('not_assembled', self.unassembled), ('consign', self.consigned)):
+        for what, refs in (('not_assembled', self.unassembled), ('consign', self.consigned),
+                           ('need', [n['ref'] for n in self.needs])):
             unknown = [r for r in refs if r not in self.parts]
             if unknown:
                 raise IntentError(f'{what} names undeclared parts: ' + ', '.join(unknown))

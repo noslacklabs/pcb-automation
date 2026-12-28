@@ -4,7 +4,9 @@
     sheet "MCU":      RP2040, W25Q128 flash, crystal, the two buttons
     sheet "Headers":  30 GPIOs, RUN, 5V, 3V3 and ground on two 1x20 headers; SWD; the LED on GPIO25
 
-The circuit follows Raspberry Pi's minimal design ("Hardware design with RP2040"); differences are commented.
+The circuit follows Raspberry Pi's minimal design ("Hardware design with RP2040"); differences are commented, and
+docs/datasheets.md has the comparison. The header's 5V pin is the USB supply itself, like VBUS on a Pico: take 5 V from it, and feed
+the board through it only while no USB cable is plugged in.
 Four layers: signals and ground pour, ground plane, 3.3 V plane, signals and ground pour. The box (enclosure.py)
 fixes the outline, the holes, the connectors, the buttons and the LED.
 
@@ -18,9 +20,9 @@ R0603, C0603 = 'Resistor_SMD:R_0603_1608Metric', 'Capacitor_SMD:C_0603_1608Metri
 HEADER = 'Connector_PinHeader_2.54mm:PinHeader_1x{:02d}_P2.54mm_Vertical'
 
 # LCSC numbers from the JLCPCB table of this repository (`pcba parts`)
-R_LCSC = {'5.1k': (R0402, 'C25905'), '10k': (R0402, 'C25744'), '1k': (R0402, 'C11702'), '470': (R0402, 'C25117'),
+R_LCSC = {'5.1k': (R0402, 'C25905'), '10k': (R0402, 'C25744'), '1k': (R0402, 'C11702'),
           '27': (R0603, 'C25190')}
-C_LCSC = {'100nF': (C0402, 'C1525'), '1uF': (C0402, 'C52923'), '33pF': (C0402, 'C1562'), '4.7uF': (C0603, 'C19666'),
+C_LCSC = {'100nF': (C0402, 'C1525'), '1uF': (C0402, 'C52923'), '15pF': (C0402, 'C1548'), '4.7uF': (C0603, 'C19666'),
           '10uF': (C0603, 'C19702')}
 
 
@@ -59,7 +61,8 @@ def design():
     pw.part('U4', 'Power_Protection:USBLC6-2SC6', 'USBLC6-2SC6', 'Package_TO_SOT_SMD:SOT-23-6',
             {1: 'USB_DM', 2: 'GND', 3: 'USB_DP', 4: 'USB_DP', 5: 'VBUS', 6: 'USB_DM'}, MPN='USBLC6-2SC6', LCSC='C2687116')
     pw.part('U3', 'Regulator_Linear:AP2112K-3.3', 'AP2112K-3.3', 'Package_TO_SOT_SMD:SOT-23-5',
-            {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1', LCSC='C23380830')
+            {1: 'VBUS', 2: 'GND', 3: 'VBUS', 4: None, 5: '+3V3'}, MPN='AP2112K-3.3TRG1',
+            Manufacturer='Diodes Incorporated', LCSC='C51118')      # not the copy C23380830: that one ends at 5.5 V, where USB does
     C(pw, 'C1', '4.7uF', 'VBUS')                      # USB allows 10 uF at most on VBUS
     C(pw, 'C2', '10uF', '+3V3')
 
@@ -93,13 +96,16 @@ def design():
     R(mc, 'R6', '10k', 'QSPI_SS', '+3V3')             # keeps the flash off until the RP2040 drives the line
     R(mc, 'R7', '1k', 'QSPI_SS', 'USB_BOOT')          # BOOTSEL pulls the line low at reset
 
-    # Crystal: 20 pF load, so 2 x (20 pF - about 3.5 pF stray) = 33 pF. Raspberry Pi's crystal is a 10 pF type with 1k in
-    # series; with 33 pF the same phase shift needs about 1 / (2 pi 12 MHz 33 pF) = 400 ohm, hence 470.
+    # Crystal: the one Raspberry Pi tuned the RP2040's oscillator for, with its values: 10 pF load (15 pF / 2 and about 3 pF
+    # of stray), 1k in series against overdriving. The oscillator is specified for 50 ohm of ESR at most.
     mc.part('Y1', 'Device:Crystal_GND24', '12MHz', 'Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm',
-            {1: 'XIN', 2: 'GND', 3: 'XTAL_OUT', 4: 'GND'}, MPN='X322512MSB4SI', LCSC='C9002')
-    R(mc, 'R5', '470', 'XOUT', 'XTAL_OUT')
-    C(mc, 'C15', '33pF', 'XIN')
-    C(mc, 'C16', '33pF', 'XTAL_OUT')
+            {1: 'XIN', 2: 'GND', 3: 'XTAL_OUT', 4: 'GND'}, MPN='ABM8-272-T3',
+            Manufacturer='Abracon', LCSC='C20625731')
+    d.need('Y1', 'esr', at_most=50, why='Hardware design with RP2040, release 2, 2.3', rated=50,
+           source='Abracon drawing 456603, revision B')
+    R(mc, 'R5', '1k', 'XOUT', 'XTAL_OUT')
+    C(mc, 'C15', '15pF', 'XIN')
+    C(mc, 'C16', '15pF', 'XTAL_OUT')
 
     for ref, value, net in (('SW1', 'BOOTSEL', 'USB_BOOT'), ('SW2', 'RESET', 'RUN')):
         mc.part(ref, 'Switch:SW_Push', value, 'Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A', {1: net, 2: 'GND'},
@@ -115,6 +121,7 @@ def design():
     io.part('D1', 'Device:LED', 'red', 'LED_SMD:LED_0603_1608Metric', {1: 'GND', 2: 'LED_A'}, MPN='KT-0603R', LCSC='C2286')
 
     d.power_flag('VBUS', 'GND')
+    d.volts(VBUS=5.5, **{'+3V3': 3.4, '+1V1': 1.2})
     return d.validate()
 
 
@@ -397,6 +404,8 @@ def _to_plane(board, ref, n, net):
 
 # ---------------------------------------------------------------------------------- what the pipeline reads
 CONSTRAINTS = 'constraints.json'      # written by enclosure.py
+CURRENTS = {'rise': 10, 'paths': [('VBUS', 1.0, 'J1', 'U3'), ('VBUS', 1.0, 'J1', 'J2'), ('GND', 1.0, 'J1', 'J2'),
+                                  ('+3V3', 0.6, 'U3', 'J2')]}
 ROUTE = {'engine': 'copper', 'ground': GROUND, 'gap_track': (0.15, 0.15)}
 MODEL = 'enclosure.py:model'
 OUTPUT = 'boards'                     # <scratch>/boards/rp2040_board

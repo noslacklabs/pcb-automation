@@ -11,6 +11,9 @@
 - ENA / ENB are the bridge's EN/DIAG pins: pulled up here, pulled low by the bridge on a fault, and by the
   controller to switch a half bridge off. INA, INB and PWM are pulled down: no controller, no motion.
 - PWM up to 20 kHz. The bridge itself only limits at tens of amperes: F1 is what protects 3 A copper.
+- C1 and C2 carry the ripple of the PWM: half the motor current, 1.5 A r.m.s., at half duty. That takes low-ESR capacitors; a
+  general-purpose electrolytic of this size is made for about a quarter of an ampere.
+- Checked against the datasheets: docs/datasheets.md.
 
     python -m pcb_automation build boards/motor_driver/board.py
 """
@@ -44,7 +47,7 @@ def design():
     d.part('J1', 'Connector_Generic:Conn_01x02', 'KF301-5.0-2P', TERMINAL, {1: 'VIN', 2: 'GND'},
            MPN='KF301-5.0-2P', LCSC='C474881')
     d.part('F1', 'Device:Fuse', '5A fast 0451005.MRL', 'Fuse:Fuse_Littelfuse-NANO2-451_453', {1: 'VIN', 2: 'VIN_F'},
-           MPN='0451005.MRL', Manufacturer='Littelfuse')
+           MPN='0451005.MRL', Manufacturer='Littelfuse', LCSC='C48467')
     # reverse polarity: the body diode starts it, then the divider holds the gate 6 V below the source
     d.part('Q1', 'Transistor_FET:IRF7404', 'AO4407A', SOIC8,
            {1: '+12V', 2: '+12V', 3: '+12V', 4: 'Q1_G', 5: 'VIN_F', 6: 'VIN_F', 7: 'VIN_F', 8: 'VIN_F'},
@@ -52,8 +55,14 @@ def design():
     R('R2', '10k', 'Q1_G', 'GND')
     R('R3', '10k', '+12V', 'Q1_G')
     d.part('D1', 'Device:D_Zener', 'SMBJ16A', 'Diode_SMD:D_SMB', {1: '+12V', 2: 'GND'}, MPN='SMBJ16A', LCSC='C19077571')
+    # ST asks for 500 uF per 10 A of load, so 150 uF or more here; what sets the type is the ripple current
     for ref in ('C1', 'C2'):
-        C(ref, '470uF', '+12V', 'Capacitor_SMD:CP_Elec_8x10.5', 'C48935394', symbol='Device:C_Polarized')
+        d.part(ref, 'Device:C_Polarized', '220uF', 'Capacitor_SMD:CP_Elec_8x10.5', {1: '+12V', 2: 'GND'},
+               MPN='EEHZA1E221P', Manufacturer='Panasonic', LCSC='C341198')
+        d.need(ref, 'ripple', at_least=0.75, why='half of 1.5 A r.m.s., the PWM ripple at 3 A and half duty', rated=2.3,
+               source='Panasonic EEH-ZA series, 13-Dec-19, characteristics list: 25 V, 220 uF, 100 kHz, 105 degrees')
+        d.need(ref, 'volts', at_least=20, why='D1 holds the rail near 20 V when the motor brakes', rated=25,
+               source='Panasonic EEH-ZA series, 13-Dec-19, characteristics list')
     for ref in ('C3', 'C4'):
         C(ref, '10uF', '+12V', C1206, 'C13585')
     C('C5', '100nF', '+12V')
@@ -67,7 +76,7 @@ def design():
             18: 'GND', 19: 'GND', 20: 'GND', 26: 'GND', 27: 'GND', 28: 'GND',
             4: 'U1_INA', 5: 'U1_ENA', 6: 'U1_CSDIS', 7: 'U1_PWM', 9: 'U1_ENB', 10: 'U1_INB', 8: None, 11: None,
             2: None, 14: None, 17: None, 22: None, 24: None, 29: None},
-           MPN='VNH5019ATR-E', Manufacturer='STMicroelectronics')
+           MPN='VNH5019ATR-E', Manufacturer='STMicroelectronics', LCSC='C2653552')
     for ref, name in (('R4', 'INA'), ('R5', 'ENA'), ('R6', 'PWM'), ('R7', 'ENB'), ('R8', 'INB')):
         R(ref, '1k', name, f'U1_{name}')
     for ref, name in (('R9', 'INA'), ('R10', 'PWM'), ('R11', 'INB')):
@@ -77,13 +86,15 @@ def design():
 
     # ------------------------------------------------------------------ motor and current sense
     d.part('R1', 'Device:R_Shunt', '20mR 1% WSK2512R0200FEA', 'Resistor_SMD:R_Shunt_Vishay_WSK2512_6332Metric_T1.19mm',
-           {1: 'OUTA', 2: 'SENSE_P', 3: 'SENSE_N', 4: 'MOTOR'}, MPN='WSK2512R0200FEA', Manufacturer='Vishay Dale')
+           {1: 'OUTA', 2: 'SENSE_P', 3: 'SENSE_N', 4: 'MOTOR'}, MPN='WSK2512R0200FEA', Manufacturer='Vishay Dale',
+           LCSC='C1517429')
+    d.need('R1', 'watts', at_least=0.36, why='twice the 0.18 W at 3 A', rated=1.0, source='Vishay 30108, 04-Apr-2022, 70 degrees')
     d.part('J2', 'Connector_Generic:Conn_01x02', 'KF301-5.0-2P', TERMINAL, {1: 'OUTB', 2: 'MOTOR'},
            MPN='KF301-5.0-2P', LCSC='C474881')
     # REF1 on the supply and REF2 on ground: zero current reads half the supply
     d.part('U2', 'Amplifier_Current:INA240A1PW', 'INA240A1PWR', 'Package_SO:TSSOP-8_4.4x3mm_P0.65mm',
            {1: 'GND', 2: 'SENSE_P', 3: 'SENSE_N', 4: 'GND', 5: '+3V3', 6: 'GND', 7: '+3V3', 8: 'U2_OUT'},
-           MPN='INA240A1PWR', Manufacturer='Texas Instruments')
+           MPN='INA240A1PWR', Manufacturer='Texas Instruments', LCSC='C93965')
     C('C6', '100nF', '+3V3')
     R('R15', '1k', 'U2_OUT', 'ISENSE')
     C('C8', '10nF', 'ISENSE')
@@ -94,7 +105,8 @@ def design():
     C('C7', '10uF', '+3V3', C0805, 'C15850')
 
     d.power_flag('+12V', '+3V3', 'GND')
-    d.consign('U1', 'U2', 'R1', 'F1')         # not in the bundled table: no LCSC number that could be checked offline
+    # the numbers of C1, C2, F1, R1, U1 and U2 are from LCSC's pages (docs/datasheets.md): the offline table has none of them
+    d.volts(VIN=16, VIN_F=16, **{'+12V': 16, '+3V3': 3.6})     # 16 V: what D1 stands off
     return d.validate()
 
 
@@ -250,6 +262,10 @@ def layout(board):
 
 
 CONSTRAINTS = 'constraints.json'
+CURRENTS = {'rise': 10, 'paths': [         # the motor's 3 A, there and back, and each bulk capacitor's share of the ripple
+    ('VIN', 3.0, 'J1', 'F1'), ('VIN_F', 3.0, 'F1', 'Q1'), ('+12V', 3.0, 'Q1', 'U1'), ('OUTA', 3.0, 'U1', 'R1'),
+    ('MOTOR', 3.0, 'R1', 'J2'), ('OUTB', 3.0, 'U1', 'J2'), ('GND', 3.0, 'U1', 'J1'),
+    ('+12V', 1.5, 'C1', 'U1'), ('+12V', 1.5, 'C2', 'U1'), ('GND', 1.5, 'C1', 'U1'), ('GND', 1.5, 'C2', 'U1')]}
 ROUTE = {'engine': 'copper', 'ground': GROUND, 'gap_track': (0.25, 0.2)}
 MODEL = 'enclosure.py:model'
 OUTPUT = 'boards'

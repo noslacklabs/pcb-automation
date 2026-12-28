@@ -468,3 +468,42 @@ def vias_on_pads(pcb):
             if any(shape.Collide(v.GetPosition(), v.GetWidth(pcbnew.F_Cu) // 2) for v in vias):
                 found.append(f'{p.GetParentFootprint().GetReference()}.{p.GetNumber()}')
     return found
+
+
+def current_path(pcb, kind, currents):
+    """Two large resistors 20 mm apart, joined on net N in one of several ways; what ampacity.py measures between them."""
+    from pcb_automation import ampacity, cleanup
+    r2512, header = 'Resistor_SMD:R_2512_6332Metric', 'Connector_PinHeader_2.54mm:PinHeader_1x01_P2.54mm_Vertical'
+    parts = {'R1': part(r2512, {1: 'A', 2: 'N'}), 'R2': part(r2512, {1: 'N', 2: 'B'}), 'J1': part(header, {1: 'N'})}
+    board = _board(pcb, parts)
+    board.put('R1', 8.0, 20.0)
+    board.put('R2', 32.0, 20.0)
+    board.put('J1', 20.0, 35.0)
+    a, z = board.pad_xy('R1', 2), board.pad_xy('R2', 1)
+    left, right = (16.0, 20.0), (24.0, 20.0)
+
+    def lay(*points, layer='F.Cu', width=2.0):
+        recipes.lay(board, 'N', list(points), layer=layer, width=width)
+
+    if kind == 'wide':
+        lay(a, z)
+    elif kind == 'neck':
+        lay(a, left)
+        lay(left, right, width=0.4)
+        lay(right, z)
+    elif kind == 'open':
+        lay(a, left)
+        lay(right, z)
+    elif kind.endswith('vias'):
+        lay(a, left)
+        lay(left, right, layer='B.Cu')
+        lay(right, z)
+        for n in range(int(kind.split()[0])):
+            for x in (left[0], right[0]):
+                recipes.via(board, 'N', (x + 0.8 * (n % 2) * (1 if x == left[0] else -1), 20.0 + 0.4 * (-1) ** (n // 2)), d=0.6, hole=0.3)
+    elif kind.startswith('pour'):
+        cleanup.pour_ground(board.b, 'N', ['F.Cu', 'B.Cu'], pads=kind.split()[1])
+    else:
+        raise ValueError(kind)
+    board.save()
+    return ampacity.measure(pcb, currents)

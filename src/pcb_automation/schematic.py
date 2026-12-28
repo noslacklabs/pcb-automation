@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import copper, kicad, parity, parts
+from . import copper, kicad, parity, parts, ratings
 
 MARKER = '.pcba-generated'
 _NS = uuid.UUID('5d0c5a0e-6f0b-4c53-9d53-6a1f0c2b7e11')
@@ -173,7 +173,8 @@ def build(design, parent, redraw=True, files=(), part_field='LCSC', part_label='
     report['erc'] = kicad.erc(sch)
     report['parity'] = parity.check(sch, design.expected_nets())
     report['part_numbers'] = parts.check(design, copper.lcsc, part_field, part_label)
+    report['ratings'] = ratings.check(design, copper.lcsc)
     report['ok'] = (report['erc']['errors'] == 0 and report['parity']['differences'] == 0
-                    and report['part_numbers']['ok']
+                    and report['part_numbers']['ok'] and report['ratings']['ok']
                     and all(t['netlist_identical'] for t in report.get('tidy', [])))
     return report

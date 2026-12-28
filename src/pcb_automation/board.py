@@ -190,13 +190,7 @@ class Board:
 
     def find_net(self, name):
         """A net of the board by its full name, or by its last segment when that is unambiguous."""
-        found = self.b.FindNet(name)
-        if found is not None:
-            return found
-        hits = [n for n in self.b.GetNetsByName().values() if str(n.GetNetname()).rsplit('/', 1)[-1] == name]
-        if len(hits) != 1:
-            raise BoardError(f'net {name!r}: {len(hits)} nets of that name on the board')
-        return hits[0]
+        return find_net(self.b, name)
 
     # ------------------------------------------------------------------ outline and holes
     def outline(self, polygon):
@@ -499,6 +493,17 @@ def box_mm(item, grow=0.0):
     bb = item.GetBoundingBox()
     return (pcbnew.ToMM(bb.GetX()) - grow, pcbnew.ToMM(bb.GetY()) - grow,
             pcbnew.ToMM(bb.GetRight()) + grow, pcbnew.ToMM(bb.GetBottom()) + grow)
+
+
+def find_net(b, name):
+    """A net of a pcbnew board by its full name, or by its last segment when that is unambiguous."""
+    found = b.FindNet(name)
+    if found is not None:
+        return found
+    hits = [n for n in b.GetNetsByName().values() if str(n.GetNetname()).rsplit('/', 1)[-1] == name]
+    if len(hits) != 1:
+        raise BoardError(f'net {name!r}: {len(hits)} nets of that name on the board')
+    return hits[0]
 
 
 def is_via(t):

@@ -17,11 +17,11 @@ import inspect
 import re
 from pathlib import Path
 
-from . import config, fabs, geometry, kicad, mech
+from . import ampacity, config, fabs, geometry, kicad, mech
 
 # the names a board script may define (pipeline.py), each also as a function in lower case
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
-            'MODEL', 'OUTPUT')
+            'CURRENTS', 'MODEL', 'OUTPUT')
 SETUP = ('layers', 'layer_names', 'planes', 'rules', 'netclasses', 'class_nets', 'title')       # Board.setup's arguments
 GROUND = ('net', 'layers', 'stitch', 'pads')
 PADS = ('thermal', 'solid_smd', 'solid')
@@ -269,6 +269,7 @@ def check(board, stages=()):
             except (OSError, ValueError) as error:
                 problems.append(f'CONSTRAINTS: {error}')
         problems += _route(_value(m, 'route', problems) or {}, nets, copper)
+        problems += ampacity.problems(_value(m, 'currents', problems) or {}, design)
     wrong = _function(target) if target else None
     problems += [wrong] if wrong else []
     return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'fab': board.fab['label'],

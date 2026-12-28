@@ -8,7 +8,7 @@ Stages, in order, each with its own gate (judged by KiCad, or by the CAD kernel 
     check         the script against what the engine and the fab can do, in seconds (scope.py)
     schematic     intent -> Copper ops -> .kicad_sch; ERC, parity, parts (schematic.py)
     layout        mechanics, placement, hand-laid copper; DRC and schematic parity (layout.py)
-    route         router(s), finish; DRC with parity, locked copper, planes (route.py)
+    route         router(s), finish; DRC with parity, locked copper, planes (route.py); copper against current
     fab           gerbers, drill, BOM, CPL, board STEP in the enclosure frame (fab.py)
     interference  the board STEP inside the enclosure's CAD model (interference.py)
 
@@ -27,6 +27,7 @@ name in lower case, called without arguments):
     FAB                       the board house: a name of fabs.py or a JSON file         optional
     SETUP, DRU, FAB_REFS      Board.setup arguments, custom rules, refs kept off silk  optional
     ROUTE                     route.route arguments, plus 'attempts'                   optional
+    CURRENTS                  amperes the finished copper has to carry (ampacity.py)   optional
     MODEL                     'file.py:function', the CAD model (interference.py)      optional
     OUTPUT                    folder under the scratch folder (default 'builds')       optional
 
@@ -197,6 +198,12 @@ def _route(b, done, engine=None, **_):
                 or not (report.get('locked_copper') or {}).get('survived', True):
             break
     report['attempts'] = tries
+    currents = _get(b.m, 'currents')
+    if currents and report['ok']:
+        from . import worker
+        report['currents'] = worker.call('pcb_automation.ampacity:measure', pcb=str(b.pcb), currents=currents,
+                                         log=report.get('log'), timeout=900)
+        report['ok'] = report['currents']['ok']
     return report
 
 
@@ -307,6 +314,8 @@ def _line(stage, r):
                 + (f"{nums.get('field')} {len(nums.get('verified', []))} verified, {len(nums.get('unknown', []))} not in the table, "
                    f"{len(nums.get('missing', []))} missing, {len(nums.get('mismatches', []))} mismatches"
                    if nums.get('field') else 'bare board, no part numbers'))
+        if r.get('ratings', {}).get('checked'):
+            text += f"; {r['ratings']['checked']} ratings checked"
         if r.get('tidy'):
             kept = sum(t['netlist_identical'] for t in r['tidy'])
             text += f"; redraw {kept}/{len(r['tidy'])} sheets with the netlist unchanged"
@@ -324,6 +333,9 @@ def _line(stage, r):
                 f"{lc.get('before')} -> {lc.get('after')}; {(r.get('tracks_on_plane_layers') or {}).get('segments')} tracks on planes")
         if len(r.get('attempts', [])) > 1:
             text += f"; {len(r['attempts'])} attempts"
+        if r.get('currents'):
+            paths = r['currents']['paths']
+            text += f"; {sum(p['ok'] for p in paths)}/{len(paths)} current paths wide enough"
         return text + (f"; {r['error']}" if r.get('error') else '')
     if stage == 'fab':
         return (f"{r.get('gerber_files')} gerber and drill files, {r.get('bom_lines')} BOM lines, {r.get('placed')} placed parts, "
@@ -350,6 +362,7 @@ def _problems(stage, r):
             found.append(f"no {nums.get('label')}: " + ', '.join(ref + (f' ({hints[ref]})' if ref in hints else '')
                                                                 for ref in nums['missing']))
         found += [f"{m['ref']}: {'; '.join(m['problems'])}" for m in nums.get('mismatches', [])]
+        found += r.get('ratings', {}).get('problems', [])
         found += [f"redraw of {t['sheet']} changed the netlist (undone)" for t in r.get('tidy', []) if not t['netlist_identical']]
     if stage in ('layout', 'route'):            # open connections are expected before routing
         found += [f'DRC {line}' for line in (r.get('drc') or {}).get('lines', [])
@@ -363,6 +376,9 @@ def _problems(stage, r):
                          + ', '.join(sorted(planes['by_net'])[:10]))
         if not r.get('locked_copper', {}).get('survived', True):
             found.append(f"locked copper changed: {r['locked_copper']['missing']} items missing")
+        found += [f"{p['net']} from {p['from']} to {p['to']}: the copper carries {p['carries']:g} A at "
+                  f"{r['currents']['rise']:g} degrees more, {p['amps']:g} A are declared (outer copper {p['needs']:g} mm wide, or vias)"
+                  for p in (r.get('currents') or {}).get('paths', []) if not p['ok']]
     return found
 
 
@@ -377,6 +393,9 @@ def _to_verify(stages):
     if nums.get('unknown'):
         lines.append(f"- {nums.get('label', 'Part number')} not verified (not in the offline table): " + ', '.join(nums['unknown'][:30])
                      + (f" and {len(nums['unknown']) - 30} more" if len(nums['unknown']) > 30 else '') + '.')
+    unrated = (stages.get('schematic') or {}).get('ratings', {}).get('unrated')
+    if unrated:
+        lines.append('- Rating not known, neither from the offline table nor from the script: ' + ', '.join(unrated[:30]) + '.')
     if solid.get('stand_ins'):
         lines.append("- 3D body by the board's own stand-in, not the maker's: " + ', '.join(solid['stand_ins'][:30]) + '.')
     return ['', *lines] if lines else []
