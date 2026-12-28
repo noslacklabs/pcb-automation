@@ -278,4 +278,6 @@ docs/                 evaluation and status notes
 
 ## License
 
-Not chosen yet.
+Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)), copyright 2026 NoSlack Labs. It covers the code, the example boards
+and the docs. KiCad and its libraries, Copper, Freerouting and build123d are not in this repository and keep their own
+licences.

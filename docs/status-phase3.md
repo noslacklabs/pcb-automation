@@ -176,7 +176,7 @@ Checks shown to fail on a broken input (new in this phase):
 3. Reporting the two Copper bugs upstream (F1, F6).
 4. Whether `docs/evaluation.md` may quote ic-tester net names in a public repository. New in this phase:
    `boards/ic_tester/board.py` names a few ic-tester parts and nets (R11, U17, J2, the USB and shunt nets).
-5. The license, and creating and pushing the GitHub repository.
+5. The license, and creating and pushing the GitHub repository. (Both done; the license is Apache-2.0, 2026-12-29.)
 6. Whether the parts check may go online (Copper's live JLCPCB look-up).
 
 ## Next: phase 4

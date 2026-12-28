@@ -136,7 +136,7 @@ once, at the end; its routing takes about 50 minutes. The phase ends as version 
 - High-speed work: controlled impedance, length matching, DDR. RF.
 - Other CAD tools, and KiCad versions other than 10.
 - A clean install on another machine, KiCad tests in CI, Linux with Freerouting, and a public release. That is a natural
-  phase 6, and it needs the license first.
+  phase 6. (It needed the license first: Apache-2.0 since 2026-12-29.)
 
 ## Decided (2026-12-23)
 

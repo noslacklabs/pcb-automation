@@ -7,6 +7,8 @@ name = "pcb-automation"
 dynamic = ["version"]
 description = "From a written design intent to a verified, orderable PCB, with KiCad 10 as the judge."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"          # KiCad 10 bundles Python 3.11
 dependencies = []                   # standard library only; KiCad and Copper are external tools
 

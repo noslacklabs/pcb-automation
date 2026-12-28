@@ -1,0 +1,18 @@
+pcb-automation
+Copyright 2026 NoSlack Labs
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The licence covers the code, the example boards and the docs in this repository. The tools and libraries they work
+with are not in this repository and stay under their own licences:
+
+- KiCad (GPL-3.0-or-later). The scripts run kicad-cli and use KiCad's own Python module, pcbnew.
+- The KiCad symbol, footprint and 3D model libraries (CC-BY-SA-4.0 with the KiCad libraries' exception for
+  electronic designs, https://www.kicad.org/libraries/license/). The boards name their parts, and the pictures in
+  docs/images show boards drawn with them.
+- Copper (MIT, copyright 2026 Clay Nicholson), including its table of rotation corrections and its parts table.
+- Freerouting (GPL-3.0).
+- build123d (Apache-2.0) and the Open CASCADE kernel under it (LGPL-2.1 with an exception).
+
+The screenshots in docs/images also show the windows of KiCad and Freerouting. Names of parts, makers and fabs belong
+to their owners; the fab limits in src/pcb_automation/data/fabs.json are quoted from the pages it names.

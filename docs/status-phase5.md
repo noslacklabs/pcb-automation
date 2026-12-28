@@ -73,7 +73,6 @@ ran 36 minutes and left one connection, which Copper's router closed; the first 
 
 ## Open, still yours to decide
 
-1. The license: the repository on GitHub is public and has none.
-2. Reporting the two Copper bugs upstream (F1, F6).
-3. KiCad: stay on 10.0.3 or update. The three acceptance boards also pass every gate on 10.0.4 (Linux, 2026-12-28).
-4. Whether the parts check may go online. It would verify the parts the offline table does not have.
+1. Reporting the two Copper bugs upstream (F1, F6).
+2. KiCad: stay on 10.0.3 or update. The three acceptance boards also pass every gate on 10.0.4 (Linux, 2026-12-28).
+3. Whether the parts check may go online. It would verify the parts the offline table does not have.

@@ -133,7 +133,7 @@ outline from the constraints file.
 
 ## Open, still yours to decide
 
-1. The license: the repository on GitHub is public and has none.
+1. The license: the repository on GitHub is public and has none. (Decided 2026-12-29: Apache-2.0.)
 2. Pushing: phases 0 to 2 are on GitHub; phases 3 and 4 are committed here only.
 3. Whether the public repository may name ic-tester parts and nets (`docs/evaluation.md`, already public, and
    `boards/ic_tester/board.py`).

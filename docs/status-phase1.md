@@ -62,7 +62,7 @@ Checks shown to fail on a broken input:
 2. Which fab pack goes to JLCPCB (needed in phase 4).
 3. Reporting the two Copper bugs upstream (F1, F6).
 4. Whether `docs/evaluation.md` may quote ic-tester net names in a public repository.
-5. The license, and creating and pushing the GitHub repository.
+5. The license, and creating and pushing the GitHub repository. (Both done; the license is Apache-2.0, 2026-12-29.)
 
 ## Next: phase 2
 

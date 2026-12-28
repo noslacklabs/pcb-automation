@@ -95,7 +95,7 @@ Checks shown to fail on a broken input (new in this phase):
 2. Which fab pack goes to JLCPCB (needed in phase 4).
 3. Reporting the two Copper bugs upstream (F1, F6).
 4. Whether `docs/evaluation.md` may quote ic-tester net names in a public repository.
-5. The license, and creating and pushing the GitHub repository.
+5. The license, and creating and pushing the GitHub repository. (Both done; the license is Apache-2.0, 2026-12-29.)
 6. New: whether the parts check may go online (Copper's live JLCPCB look-up) for stock and for parts outside
    the bundled table.
 
