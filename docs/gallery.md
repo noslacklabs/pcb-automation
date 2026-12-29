@@ -42,7 +42,8 @@ Freerouting on the example board, in its optimising passes. The USB pair in the 
 ![Copper of the motor driver](images/motor_driver-copper.png)
 
 The enclosure model holds what has to come in from outside, in orange: the wires of both terminals and the jumper housings.
-An opening that is too small would overlap with them.
+An opening that is too small would overlap with them. This picture and the schematic editor's above are of 2026-12-23, before the
+board got its soft start.
 
 ![The motor driver in its opened enclosure](images/motor_driver-enclosure.png)
 

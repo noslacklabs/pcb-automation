@@ -1,6 +1,7 @@
 """Motor driver: 12 V in, one brushed DC motor of up to 3 A out, both directions, PWM, current reading.
 
-    J1 (12 V) -> F1 5 A fuse -> Q1 reverse-polarity P-FET -> +12V (D1 clamp, C1..C5) -> U1 VNH5019A full bridge
+    J1 (12 V) -> F1 5 A fuse -> Q1 reverse polarity -> VPROT (D1 clamp) -> Q2 soft start -> +12V (C1..C5)
+    +12V -> U1 VNH5019A full bridge
     U1 OUTA -> R1 20 mOhm four-terminal shunt -> J2 M+,  U1 OUTB -> J2 M-
     U2 INA240A1 across R1: ISENSE = 1.65 V + 0.4 V/A (signed; +3 A = 2.85 V, -3 A = 0.45 V), 16 kHz filter
 
@@ -10,9 +11,13 @@
   motor current freewheels between PWM pulses. The INA240 is made for that place (it rejects the PWM edges).
 - ENA / ENB are the bridge's EN/DIAG pins: pulled up here, pulled low by the bridge on a fault, and by the
   controller to switch a half bridge off. INA, INB and PWM are pulled down: no controller, no motion.
-- PWM up to 20 kHz. The bridge itself only limits at tens of amperes: F1 is what protects 3 A copper.
+- PWM from 1 to 20 kHz: below 1 kHz C1 and C2 stand less ripple than 3 A makes. The bridge itself only limits at tens of
+  amperes: F1 is what protects 3 A copper.
 - C1 and C2 carry the ripple of the PWM: half the motor current, 1.5 A r.m.s., at half duty. That takes low-ESR capacitors; a
   general-purpose electrolytic of this size is made for about a quarter of an ampere.
+- Q2 fills C1 and C2 slowly: about 3 A for a few milliseconds, 15 to 40 ms after 12 V arrives. Without it a battery or a stiff
+  supply plugged in live would push 100 A and more through Q1, which is made for 56 A. After switching off, wait until the
+  12 V side is empty (some seconds) before plugging in again: until then Q2 is still on.
 - Checked against the datasheets: docs/datasheets.md.
 
     python -m pcb_automation build boards/motor_driver/board.py
@@ -48,19 +53,26 @@ def design():
            MPN='KF301-5.0-2P', LCSC='C474881')
     d.part('F1', 'Device:Fuse', '5A fast 0451005.MRL', 'Fuse:Fuse_Littelfuse-NANO2-451_453', {1: 'VIN', 2: 'VIN_F'},
            MPN='0451005.MRL', Manufacturer='Littelfuse', LCSC='C48467')
-    # reverse polarity: the body diode starts it, then the divider holds the gate 6 V below the source
+    # Two P-FETs, source to source, on one gate. Q1 blocks a reversed supply; Q2 blocks until its gate is charged. The divider
+    # holds the gates 6 V below the sources, and C9 makes that take its time: 5k and 10 uF. D1 sits between them, where the
+    # leads would ring when 12 V is plugged in while Q2 is still off; a braking motor reaches it through Q2.
     d.part('Q1', 'Transistor_FET:IRF7404', 'AO4407A', SOIC8,
-           {1: '+12V', 2: '+12V', 3: '+12V', 4: 'Q1_G', 5: 'VIN_F', 6: 'VIN_F', 7: 'VIN_F', 8: 'VIN_F'},
+           {1: 'VPROT', 2: 'VPROT', 3: 'VPROT', 4: 'Q1_G', 5: 'VIN_F', 6: 'VIN_F', 7: 'VIN_F', 8: 'VIN_F'},
+           MPN='AO4407A', LCSC='C2841482')
+    d.part('Q2', 'Transistor_FET:IRF7404', 'AO4407A', SOIC8,
+           {1: 'VPROT', 2: 'VPROT', 3: 'VPROT', 4: 'Q1_G', 5: '+12V', 6: '+12V', 7: '+12V', 8: '+12V'},
            MPN='AO4407A', LCSC='C2841482')
     R('R2', '10k', 'Q1_G', 'GND')
-    R('R3', '10k', '+12V', 'Q1_G')
-    d.part('D1', 'Device:D_Zener', 'SMBJ16A', 'Diode_SMD:D_SMB', {1: '+12V', 2: 'GND'}, MPN='SMBJ16A', LCSC='C19077571')
+    R('R3', '10k', 'VPROT', 'Q1_G')
+    C('C9', '10uF', 'VPROT', C0805, 'C15850', b='Q1_G')
+    d.need('C9', 'volts', at_least=13, why='half of the 26 V at which D1 clamps')
+    d.part('D1', 'Device:D_Zener', 'SMBJ16A', 'Diode_SMD:D_SMB', {1: 'VPROT', 2: 'GND'}, MPN='SMBJ16A', LCSC='C19077571')
     # ST asks for 500 uF per 10 A of load, so 150 uF or more here; what sets the type is the ripple current
     for ref in ('C1', 'C2'):
         d.part(ref, 'Device:C_Polarized', '220uF', 'Capacitor_SMD:CP_Elec_8x10.5', {1: '+12V', 2: 'GND'},
                MPN='EEHZA1E221P', Manufacturer='Panasonic', LCSC='C341198')
-        d.need(ref, 'ripple', at_least=0.75, why='half of 1.5 A r.m.s., the PWM ripple at 3 A and half duty', rated=2.3,
-               source='Panasonic EEH-ZA series, 13-Dec-19, characteristics list: 25 V, 220 uF, 100 kHz, 105 degrees')
+        d.need(ref, 'ripple', at_least=0.75, why='half of 1.5 A r.m.s., the PWM ripple at 3 A and half duty', rated=1.03,
+               source='Panasonic EEH-ZA series, 13-Dec-19, characteristics list: 2.3 A at 100 kHz; x 0.45 from 1 kHz, x 0.85 at 20 kHz')
         d.need(ref, 'volts', at_least=20, why='D1 holds the rail near 20 V when the motor brakes', rated=25,
                source='Panasonic EEH-ZA series, 13-Dec-19, characteristics list')
     for ref in ('C3', 'C4'):
@@ -108,13 +120,13 @@ def design():
 
     d.power_flag('+12V', '+3V3', 'GND')
     # the numbers of C1, C2, F1, R1, U1 and U2 are from LCSC's pages (docs/datasheets.md): the offline table has none of them
-    d.volts(VIN=16, VIN_F=16, **{'+12V': 16, '+3V3': 3.6})     # 16 V: what D1 stands off
+    d.volts(VIN=16, VIN_F=16, VPROT=16, **{'+12V': 16, '+3V3': 3.6})     # 16 V: what D1 stands off
     return d.validate()
 
 
 # ---------------------------------------------------------------------------------- board
 FAB = 'jlcpcb'
-POWER = ('VIN', 'VIN_F', '+12V', 'OUTA', 'OUTB', 'MOTOR')
+POWER = ('VIN', 'VIN_F', 'VPROT', '+12V', 'OUTA', 'OUTB', 'MOTOR')
 SETUP = {
     'layers': 2,
     'netclasses': {'Default': (0.25, 0.2, 0.6, 0.3), 'Supply': (0.4, 0.2, 0.6, 0.3), 'Power': (0.5, 0.2, 0.8, 0.4)},
@@ -156,15 +168,16 @@ def layout(board):
     def area(net, *pts, layer='F.Cu'):
         board.copper_zone(str(board.find_net(net).GetNetname()), [at(*p) for p in pts], layer=layer)
 
-    # the power path, front to back: terminal, fuse, FET, capacitors, bridge, shunt, terminal
+    # the power path, front to back: terminal, fuse, the two FETs, capacitors, bridge, shunt, terminal
     put('U1', 27.0, 27.5, 0, 'origin')
     put('F1', 15.6, 11.0, 0, 'origin')
-    put('Q1', 25.0, 11.2, 270, 'origin')          # sources towards the bridge, drains towards the fuse
-    put('D1', 23.4, 4.3, 180, 'origin')
-    put('C1', 32.9, 8.4, 270, 'origin')           # + towards the bridge
-    put('C2', 42.1, 8.4, 270, 'origin')
-    put('C3', 19.2, 17.0, 180, 'origin')
-    put('C4', 30.5, 16.6, 0, 'origin')
+    put('Q1', 25.0, 4.6, 270, 'origin')           # drains to the front, where the fuse's copper comes in; sources to Q2
+    put('Q2', 25.0, 12.7, 90, 'origin')           # sources to Q1, drains towards the bridge
+    put('D1', 18.4, 15.5, 180, 'origin')
+    put('C1', 34.6, 11.0, 270, 'origin')          # + towards the bridge
+    put('C2', 43.7, 11.0, 270, 'origin')
+    put('C3', 39.8, 17.0, 0, 'origin')
+    put('C4', 30.2, 17.0, 0, 'origin')
     put('C5', 15.2, 22.5, 180, 'origin')
     put('R1', 41.5, 37.0, 0, 'origin')
     put('U2', 41.5, 42.95, 90, 'origin')          # its inputs face the shunt
@@ -179,17 +192,22 @@ def layout(board):
     put('C7', 10.6, 37.4, 0, 'origin')
     put('C8', 10.6, 34.3, 180, 'origin')          # ISENSE filter
     put('R15', 14.875, 35.2, 180, 'origin')
-    put('R3', 20.6, 14.3, 0, 'origin')            # gate divider, clear of the supply's way up to the bridge
-    put('R2', 17.3, 14.3, 180, 'origin')
+    put('R3', 28.95, 10.9, 270, 'origin')         # the FETs' gate: divider and capacitor in a column beside them
+    put('C9', 28.95, 7.3, 90, 'origin')
+    put('R2', 28.95, 3.7, 270, 'origin')
     board.place_near('C6', *board.pad_xy('U2', 5), gap=0.2)
 
     # ------------------------------------------------------------------ 3 A path: locked tracks
     lay('VIN', (11.5, 4.15), (11.5, 11.0), (13.145, 11.0), width=2.5)
-    lay('VIN_F', (18.055, 11.0), (18.055, 8.8), (26.8, 8.8), width=2.0)
-    lay('+12V', (25.6, 13.7), (25.0, 19.5), (24.0, 24.0), width=2.4)
-    lay('+12V', (25.6, 14.7), (32.9, 14.6), (42.1, 14.6), (42.1, 12.1), width=1.6)
-    lay('+12V', (32.9, 14.6), (32.9, 12.1), width=1.6)
-    lay('+12V', (25.55, 4.3), (29.4, 4.3), (29.4, 14.6), width=2.0)
+    lay('VIN_F', (18.055, 11.0), (20.6, 8.0), (20.6, 2.2), (26.9, 2.2), width=2.0)
+    lay('VPROT', (25.75, 7.0), (24.8, 10.2), width=2.0)
+    lay('VPROT', (24.0, 10.2), (23.2, 12.0), (20.55, 15.4), width=1.4)
+    lay('VPROT', (26.9, 6.35), (28.95, 6.35), width=0.5)
+    lay('VPROT', (24.2, 12.2), (28.2, 12.2), (28.95, 11.725), width=0.4)
+    lay('+12V', (25.0, 15.0), (24.7, 19.5), (24.0, 24.0), width=2.4)
+    lay('+12V', (25.6, 14.9), (27.9, 14.05), (42.4, 14.05), (43.7, 14.7), width=1.6)
+    lay('+12V', (28.725, 14.05), (28.725, 17.0), width=0.8)
+    lay('+12V', (38.325, 14.05), (38.325, 17.0), width=0.8)
     lay('OUTA', (30.05, 31.665), (30.05, 37.6), (38.515, 37.6), width=2.4)
     lay('MOTOR', (44.485, 36.3), (47.6, 36.3), (49.85, 33.6), (49.85, 29.5), width=2.4)
     lay('OUTB', (30.05, 23.335), (30.05, 19.4), (45.6, 19.4), (45.6, 24.5), (49.85, 24.5), width=2.2)
@@ -209,15 +227,22 @@ def layout(board):
         via('GND', (37.75, v), (38.85, v))
         lay('GND', (36.125, v), (38.85, v), width=0.6)
     # the other ground pads: a via beside each, never in it
-    for pad, *vias in (((31.975, 16.6), (33.2, 16.2), (33.2, 17.1)), ((17.725, 17.0), (16.5, 17.0)),
-                       ((14.425, 22.5), (13.2, 22.5)), ((21.25, 4.3), (19.4, 3.6), (19.4, 5.0)),
-                       ((32.9, 4.7), (34.8, 4.0), (34.8, 5.4)), ((42.1, 4.7), (44.0, 4.0), (44.0, 5.4)),
+    for pad, *vias in (((31.675, 17.0), (31.3, 15.5), (32.3, 15.5)), ((41.275, 17.0), (40.7, 15.5), (41.7, 15.5)),
+                       ((14.425, 22.5), (13.2, 22.5)), ((16.25, 15.5), (14.2, 14.9), (14.2, 16.1)),
+                       ((34.6, 7.3), (36.5, 6.6), (36.5, 8.0)), ((43.7, 7.3), (45.6, 6.6), (45.6, 8.0)),
+                       ((28.95, 2.875), (30.2, 2.4)),
                        ((11.55, 37.4), (12.9, 37.4)), ((14.05, 33.2), (12.9, 33.2)), ((14.05, 27.8), (12.9, 27.8)),
                        ((14.05, 24.2), (12.9, 24.2))):
         for v in vias:
             via('GND', v)
             lay('GND', pad, v, width=0.4)
     via('GND', (24.0, 42.0), (31.0, 43.0))        # keeps the pour beside the amplifier's long tracks
+    # the FETs' gate
+    via('Q1_G', (23.1, 8.65), (27.95, 8.65))
+    lay('Q1_G', (23.1, 7.075), (23.1, 8.65), width=0.25)
+    lay('Q1_G', (23.1, 8.65), (27.95, 8.65), width=0.25, layer='B.Cu')
+    lay('Q1_G', (27.95, 8.65), (28.95, 8.25), (30.05, 7.6), (30.05, 5.4), (28.95, 4.525), width=0.25)
+    lay('Q1_G', (26.905, 10.225), (28.95, 10.075), (28.95, 8.25), width=0.25)
     # 3.3 V to the pull-ups: a bus on the bottom layer
     via('+3V3', (9.65, 35.8), *((12.9, v) for v in (31.4, 29.6, 26.0)))
     lay('+3V3', (9.65, 37.4), (9.65, 35.8), width=0.4)
@@ -233,10 +258,13 @@ def layout(board):
 
     # ------------------------------------------------------------------ and copper areas over it
     area('VIN', (10.1, 2.7), (13.6, 2.7), (13.6, 8.6), (14.4, 9.2), (14.4, 12.9), (10.1, 12.9))
-    area('VIN_F', (16.8, 12.9), (16.8, 7.2), (27.4, 7.2), (27.4, 10.1), (20.2, 10.1), (20.2, 12.9))
-    area('+12V', (21.2, 32.7), (21.2, 18.3), (20.0, 18.3), (20.0, 15.8), (23.8, 15.8), (23.8, 12.6), (28.0, 12.6),
-         (28.0, 5.5), (24.1, 5.5), (24.1, 3.0), (31.5, 3.0), (31.5, 9.8), (44.4, 9.8), (44.4, 15.6), (34.0, 15.6),
-         (34.0, 17.9), (26.8, 17.9), (26.8, 32.7))
+    area('VIN_F', (16.8, 12.9), (16.8, 7.2), (19.2, 7.2), (19.2, 1.0), (27.7, 1.0), (27.7, 3.4), (22.4, 3.4), (22.4, 8.6),
+         (20.9, 8.9), (20.9, 12.2), (20.2, 12.9))
+    area('VPROT', (19.1, 16.8), (19.1, 14.0), (19.9, 13.4), (21.3, 12.6), (21.3, 9.2), (23.7, 9.2), (23.7, 5.9), (29.6, 5.9),
+         (29.6, 6.9), (27.6, 6.9), (27.6, 9.0), (26.3, 9.0), (26.3, 11.5), (29.8, 11.5), (29.8, 12.7), (26.5, 12.7), (26.5, 13.5),
+         (22.15, 13.5), (22.15, 16.8))
+    area('+12V', (21.2, 32.7), (21.2, 18.4), (22.5, 17.2), (22.5, 13.9), (28.0, 13.9), (28.0, 13.1), (45.2, 13.1), (45.2, 17.9),
+         (26.8, 17.9), (26.8, 32.7))
     area('OUTA', (27.2, 28.4), (33.3, 28.4), (33.3, 34.0), (37.2, 34.0), (39.9, 36.3), (39.9, 39.2), (27.2, 39.2))
     area('OUTB', (27.2, 26.6), (27.2, 18.2), (51.8, 18.2), (51.8, 26.4), (42.6, 26.4), (42.6, 21.0), (33.3, 21.0), (33.3, 26.6))
     area('MOTOR', (43.1, 37.7), (43.1, 32.0), (47.2, 27.6), (52.6, 27.6), (52.6, 37.7))
@@ -244,7 +272,7 @@ def layout(board):
     # the shunt's sense pair, and then nothing else may touch the nets laid in full
     recipes.kelvin_pair(board, 'R1', ('2', '3'), 'U2', ('2', '3'))
     board.hand_laid = [str(board.find_net(n).GetNetname())
-                       for n in ('VIN', 'VIN_F', 'OUTA', 'OUTB', 'MOTOR', 'SENSE_P', 'SENSE_N')]
+                       for n in ('VIN', 'VIN_F', 'VPROT', 'Q1_G', 'OUTA', 'OUTB', 'MOTOR', 'SENSE_P', 'SENSE_N')]
 
     # ------------------------------------------------------------------ what goes where, on the silkscreen
     def text(words, u, v, size=1.0, left=False):
@@ -264,14 +292,15 @@ def layout(board):
     text('-', 20.3, 8.9)
     text('M+', 44.2, 29.5)
     text('M-', 44.2, 24.5)
-    text('MOTOR 3A', 47.0, 16.7)
-    for ref, u, v in (('J1', 6.9, 9.3), ('F1', 15.6, 11.0), ('Q1', 21.0, 11.4), ('C1', 32.9, 1.3), ('C2', 42.1, 1.3)):
+    text('MOTOR 3A', 47.2, 19.4)
+    for ref, u, v in (('J1', 6.9, 9.3), ('F1', 15.6, 11.0), ('D1', 13.0, 17.4), ('Q1', 21.4, 4.6), ('Q2', 21.4, 11.4),
+                      ('C1', 34.6, 3.9), ('C2', 43.7, 3.9)):
         board.fp[ref].Reference().SetPosition(board.frame.P(*at(u, v)))
 
 
 CONSTRAINTS = 'constraints.json'
 CURRENTS = {'rise': 10, 'paths': [         # the motor's 3 A, there and back, and each bulk capacitor's share of the ripple
-    ('VIN', 3.0, 'J1', 'F1'), ('VIN_F', 3.0, 'F1', 'Q1'), ('+12V', 3.0, 'Q1', 'U1'), ('OUTA', 3.0, 'U1', 'R1'),
+    ('VIN', 3.0, 'J1', 'F1'), ('VIN_F', 3.0, 'F1', 'Q1'), ('VPROT', 3.0, 'Q1', 'Q2'), ('+12V', 3.0, 'Q2', 'U1'), ('OUTA', 3.0, 'U1', 'R1'),
     ('MOTOR', 3.0, 'R1', 'J2'), ('OUTB', 3.0, 'U1', 'J2'), ('GND', 3.0, 'U1', 'J1'),
     ('+12V', 1.5, 'C1', 'U1'), ('+12V', 1.5, 'C2', 'U1'), ('GND', 1.5, 'C1', 'U1'), ('GND', 1.5, 'C2', 'U1')]}
 ROUTE = {'engine': 'copper', 'ground': GROUND, 'gap_track': (0.25, 0.2)}
