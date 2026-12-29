@@ -123,3 +123,7 @@ jobs:
           sed -i.was s/C21190/C25804/ boards/lamp/board.py
           code=0; ./pcba build boards/lamp/board.py || code=$?
           test $code = 1
+      - name: what the logs say
+        if: failure()
+        shell: bash
+        run: find .scratch -name '*.log' -size +0 | while read -r f; do echo "== $f"; tail -n 60 "$f"; done
