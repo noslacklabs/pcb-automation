@@ -1,8 +1,9 @@
-"""One-step setup: an environment on KiCad's own Python with everything a build needs, at pinned versions.
+"""One-step setup: an environment beside KiCad with everything a build needs, at pinned versions.
 
     ./pcba setup            (Windows: pcba setup)
 
-It makes `.venv` in this checkout, installs Copper and the CAD kernel from requirements/ (every file checked against its
+It makes `.venv` in this checkout on KiCad's own Python (on macOS KiCad brings Python 3.9, too old for the engine: there it takes
+another one, and KiCad's does only what needs KiCad), installs Copper and the CAD kernel from requirements/ (every file checked against its
 hash), links this checkout into it, and ends with `pcba doctor`. Run it again at any time: it repairs what is missing.
 KiCad 10 itself is not installed here; get it from https://www.kicad.org/download/ first, or use the Docker image, which has it.
 
@@ -44,7 +45,7 @@ def candidates(named=None):
 
 
 def kicad_python(named=None):
-    """(path, KiCad's version) of the first Python that has KiCad 10's pcbnew."""
+    """(path, KiCad's version, its own version) of the first Python that has KiCad 10's pcbnew."""
     seen, tried = set(), []
     for path in candidates(named):
         if path in seen or not Path(path).is_file():
@@ -57,13 +58,24 @@ def kicad_python(named=None):
         python, kicad = r.stdout.split()[-2:]
         if not kicad.lstrip('(').startswith('10.'):
             tried.append('%s belongs to KiCad %s' % (path, kicad))
-        elif tuple(map(int, python.split('.'))) < (3, 11):
-            tried.append('%s is Python %s; 3.11 or newer is needed' % (path, python))
+        elif tuple(map(int, python.split('.'))) < (3, 9):
+            tried.append('%s is Python %s; 3.9 or newer is needed' % (path, python))
         else:
-            return path, kicad
+            return path, kicad, python
     raise SetupError('No Python with KiCad 10 was found' + (' (' + '; '.join(tried) + ')' if tried else '') + '.\n'
                      'Install KiCad 10 from https://www.kicad.org/download/, or name its Python: pcba setup --python <path>.\n'
                      'Without KiCad on this machine, the Docker image has all of it: see README, "Quickstart".')
+
+
+def other_python(uv):
+    """A Python for the engine where KiCad's own is too old for it. uv takes one that is there or gets one."""
+    if uv:
+        return '3.13'
+    for name in ('python3.13', 'python3.12', 'python3.11', 'python3.14'):          # the CAD kernel is slow to follow newer ones
+        if shutil.which(name):
+            return shutil.which(name)
+    raise SetupError("KiCad's own Python is older than 3.11, and there is no Python 3.11 to 3.14 beside it.\n"
+                     'Install uv (https://docs.astral.sh/uv/), or Python 3.13 (https://www.python.org/downloads/), and run setup again.')
 
 
 def run(*command):
@@ -76,17 +88,18 @@ def python_of(venv):
     return venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
 
-def make_venv(venv, python, uv):
-    """The environment, on KiCad's Python and with its packages (pcbnew) in sight."""
+def make_venv(venv, python, uv, own=True):
+    """The environment. `own`: it is made on KiCad's Python and has KiCad's packages (pcbnew) in sight."""
+    system = ['--system-site-packages'] if own else []
     if python_of(venv).is_file():
-        ok = subprocess.run([str(python_of(venv)), '-c', SEES_PCBNEW], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+        ok = subprocess.run([str(python_of(venv)), '-c', SEES_PCBNEW if own else 'import sys; sys.exit(sys.version_info < (3, 11))'], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
         if ok:
             print('  %s is there already' % venv)
             return
         raise SetupError('%s was not made on KiCad\'s Python, or belongs to a KiCad that is gone. Delete that folder and run setup again.' % venv)
     if uv:
-        return run(uv, 'venv', '--no-config', venv, '--python', python, '--system-site-packages')
-    r = subprocess.run([python, '-m', 'venv', '--system-site-packages', str(venv)], capture_output=True, text=True)
+        return run(uv, 'venv', '--no-config', venv, '--python', python, *system)
+    r = subprocess.run([python, '-m', 'venv', *system, str(venv)], capture_output=True, text=True)
     if r.returncode:
         shutil.rmtree(str(venv), ignore_errors=True)       # made by the failed call above
         raise SetupError('%s cannot make an environment by itself. Install uv (https://docs.astral.sh/uv/)' % python
@@ -118,10 +131,11 @@ def main(argv=None):
     uv = shutil.which('uv')
     try:
         print("1/4 KiCad's Python")
-        python, version = kicad_python(args.python)
-        print('  %s (KiCad %s)' % (python, version))
+        python, version, number = kicad_python(args.python)
+        print('  %s (KiCad %s, Python %s)' % (python, version, number))
         print('2/4 Environment')
-        make_venv(args.venv, python, uv)
+        own = tuple(map(int, number.split('.'))) >= (3, 11)
+        make_venv(args.venv, python if own else other_python(uv), uv, own)
         print('3/4 Packages, each checked against its hash')
         install(args.venv, uv, '--no-deps', '--require-hashes', '-r', REQUIREMENTS / 'copper.txt')
         if not args.no_cad:

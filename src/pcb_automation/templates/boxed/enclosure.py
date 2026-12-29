@@ -11,7 +11,6 @@ Frame: mm, X right, Y towards the back, Z up, origin at the enclosure's outer fr
 corner. The board's drill origin is that corner, so every fab file is in this frame.
 """
 
-import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent

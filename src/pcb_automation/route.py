@@ -27,6 +27,7 @@ A routing run is a long job: it runs in a worker process with a time limit and a
 """
 
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -223,8 +224,9 @@ def route(pcb, engine='copper', *, hand_laid=None, ground=None, budget=None, pla
                 continue
             t1 = time.time()
             if e == 'copper':
-                ran = worker.call('pcb_automation.route:_engine_copper', pcb=str(pcb), budget=budget, plan=plan,
-                                  log=log, timeout=time_limit)
+                # in this Python: Copper is here, and starts KiCad's by itself
+                ran = worker.call('pcb_automation.route:_engine_copper', python=sys.executable, pcb=str(pcb), budget=budget,
+                                  plan=plan, log=log, timeout=time_limit)
             else:
                 first = not any(r['engine'] == 'freerouting' for r in report['router'])
                 ran = worker.call('pcb_automation.route:_engine_freerouting', pcb=str(pcb),

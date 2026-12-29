@@ -13,8 +13,7 @@ It needs KiCad 10. It looks for KiCad's own Python, which has the module `pcbnew
 3. links this checkout into it, so that `git pull` is an update;
 4. runs `./pcba doctor`.
 
-Nothing outside this folder changes, except on a Linux machine where KiCad was never opened: there it copies KiCad's stock library
-tables to `~/.config/kicad/10.0/`, as KiCad does on its first start. Running setup again repairs what is missing.
+Nothing outside this folder changes, and KiCad does not have to be opened first. Running setup again repairs what is missing.
 
 ```
 ./pcba setup --python "D:/KiCad/10.0/bin/python.exe"       when KiCad is not in its usual place
@@ -68,6 +67,7 @@ started on a desktop of its own, because a click into its window stops it and le
 
 | What you see | What to do |
 |---|---|
+| `Docker runs Windows containers here` | choose "Switch to Linux containers" in the menu of Docker Desktop's tray icon |
 | `pcba is not set up yet` | install KiCad 10 and run `./pcba setup`, or install Docker |
 | `Docker is installed, but it does not answer` | start Docker; on Linux, `docker info` says whether your user may use it |
 | doctor: `MISSING` | the line below it says how to get it; a build would stop there |

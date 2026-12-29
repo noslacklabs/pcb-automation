@@ -47,7 +47,7 @@ def test_a_python_without_kicad_is_refused_with_the_ways_out(setup, capsys):
 
 # Mutation: KiCad 9, and a KiCad 10 whose Python is too old, are named for what they are.
 @pytest.mark.skipif(os.name == 'nt', reason='the stand-in is a shell script')
-@pytest.mark.parametrize('answer, says', [('3.11 9.0.4', 'belongs to KiCad 9.0.4'), ('3.9 10.0.4', 'is Python 3.9; 3.11 or newer')])
+@pytest.mark.parametrize('answer, says', [('3.11 9.0.4', 'belongs to KiCad 9.0.4'), ('3.8 10.0.4', 'is Python 3.8; 3.9 or newer')])
 def test_the_wrong_kicad_is_named(setup, tmp_path, answer, says):
     fake = tmp_path / 'python3'
     fake.write_text(f'#!/bin/sh\necho {answer}\n', encoding='utf-8')
@@ -55,12 +55,31 @@ def test_the_wrong_kicad_is_named(setup, tmp_path, answer, says):
     with pytest.raises(setup.SetupError, match=says):
         setup.kicad_python(str(fake))
     fake.write_text('#!/bin/sh\necho 3.11 10.0.4\n', encoding='utf-8')
-    assert setup.kicad_python(str(fake)) == (str(fake), '10.0.4')
+    assert setup.kicad_python(str(fake)) == (str(fake), '10.0.4', '3.11')
 
 
-def test_the_script_starts_on_any_python_from_3_9(setup):
+# Mutation: the environment of a KiCad whose Python is too old for the engine (macOS) would be made on that Python.
+def test_the_engine_gets_another_python_where_kicads_is_too_old(setup, tmp_path, monkeypatch, capsys):
+    done = []
+    monkeypatch.setattr(setup, 'kicad_python', lambda named: ('/kicad/python3', '10.0.4', '3.9'))
+    monkeypatch.setattr(setup, 'run', lambda *command: done.append(list(map(str, command))))
+    monkeypatch.setattr(setup, 'link', lambda venv: None)
+    monkeypatch.setattr(setup.shutil, 'which', lambda name: '/bin/uv' if name == 'uv' else None)
+    args = ['--venv', str(tmp_path / 'v'), '--no-doctor', '--no-cad']
+    assert setup.main(args) == 0
+    assert done[0][-2:] == ['--python', '3.13'] and '--system-site-packages' not in done[0]
+    monkeypatch.setattr(setup.shutil, 'which', lambda name: None)
+    assert setup.main(args) == 1 and 'Install uv' in capsys.readouterr().err
+    monkeypatch.setattr(setup, 'kicad_python', lambda named: ('/kicad/python3', '10.0.4', '3.11'))
+    monkeypatch.setattr(setup.shutil, 'which', lambda name: '/bin/uv' if name == 'uv' else None)
+    done.clear()
+    assert setup.main(args) == 0 and done[0][-3:] == ['--python', '/kicad/python3', '--system-site-packages']
+
+
+def test_the_script_and_the_worker_jobs_start_on_any_python_from_3_9(setup):
+    """KiCad brings Python 3.9 on macOS. The boards workflow runs a build on it."""
     import ast
-    for file in (ROOT / 'scripts' / 'setup.py',):
+    for file in (ROOT / 'scripts' / 'setup.py', *(ROOT / 'src').rglob('*.py')):
         ast.parse(file.read_text(encoding='utf-8'), feature_version=(3, 9))
 
 

@@ -91,6 +91,7 @@ def call(target, *, log=None, timeout=None, env=None, python=None, **kwargs):
     """
     python = python or config.kicad_python()
     environ = {**os.environ, **(env or {}), 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1',
+               'PCBA_SETTINGS': json.dumps(config._local(), default=str),            # for a Python that cannot read local.toml itself
                'PYTHONPATH': os.pathsep.join(filter(None, [str(SRC), os.environ.get('PYTHONPATH')]))}
     # After a time-out on Windows the stopped interpreter (a child of the venv's launcher) can hold the
     # output file open for a moment longer: a temporary file left behind must not hide the real error.

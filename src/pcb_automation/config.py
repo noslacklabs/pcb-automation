@@ -6,14 +6,20 @@ is the template. The file is looked up in $PCBA_LOCAL, then in the working direc
 A board script that reads files outside this repository has its own table there, [boards.<name>]: see `board`.
 """
 
+import json
 import os
 import shutil
 import sys
-import tomllib
 from pathlib import Path
 
 ENV = {('kicad', 'bin'): 'KICAD_BIN', ('freerouting', 'jar'): 'FREEROUTING_JAR', ('freerouting', 'java'): 'FREEROUTING_JAVA',
        ('scratch', 'dir'): 'PCBA_SCRATCH', ('cad', 'python'): 'PCBA_CAD_PYTHON'}
+
+
+try:
+    import tomllib
+except ImportError:                 # Python 3.9, which KiCad brings on macOS: only worker jobs run there, and they get the settings
+    tomllib = None                  # from whoever started them (worker.call)
 
 
 class ConfigError(RuntimeError):
@@ -35,6 +41,8 @@ def local_file():
 
 
 def _local():
+    if tomllib is None:
+        return json.loads(os.environ.get('PCBA_SETTINGS') or '{}')
     local = local_file()
     return tomllib.loads(local.read_text(encoding='utf-8')) if local else {}
 

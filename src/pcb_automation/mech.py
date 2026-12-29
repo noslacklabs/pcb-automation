@@ -140,7 +140,7 @@ def load(path):
 def dumps(c):
     """A constraints dict as the text of its file: one item per line, so that a moved part is one changed line."""
     c = validate(c)
-    lines = ['{', f' "units": "mm",', f' "source": {json.dumps(c["source"])},', f' "frame": {json.dumps(c["frame"])},',
+    lines = ['{', ' "units": "mm",', f' "source": {json.dumps(c["source"])},', f' "frame": {json.dumps(c["frame"])},',
              f' "thickness": {json.dumps(c["thickness"])},', f' "outline": {json.dumps(c["outline"])},']
     for key in (*(['cutouts'] if c['cutouts'] else []), 'holes', 'fixed', 'keepouts'):
         rows = ',\n'.join('  ' + json.dumps(item) for item in c[key])

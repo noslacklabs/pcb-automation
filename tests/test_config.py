@@ -75,3 +75,12 @@ def test_kicad_folder_without_kicad_cli_is_an_error(clean, monkeypatch):
     monkeypatch.setenv('KICAD_BIN', str(clean))
     with pytest.raises(config.ConfigError, match='no kicad-cli'):
         config.kicad_cli()
+
+
+def test_a_worker_on_an_old_python_gets_the_settings_from_its_caller(clean, monkeypatch):
+    """Mutation: Python 3.9 has no tomllib; the settings of local.toml would be missing there without a word."""
+    monkeypatch.setattr(config, 'tomllib', None)
+    monkeypatch.setenv('PCBA_SETTINGS', '{"kicad": {"bin": "/k"}}')
+    assert config.setting('kicad', 'bin') == '/k'
+    monkeypatch.delenv('PCBA_SETTINGS')
+    assert config.setting('kicad', 'bin') is None
