@@ -70,6 +70,14 @@ REFUSED = [
     ({'ROUTE': "{'ground': {'net': 'GDN'}}"}, "ground pours 'GDN', which is no net"),
     ({'ROUTE': "{'ground': {'net': 'GND', 'layers': ['In1.Cu']}}"}, "names layer 'In1.Cu', which the board has not"),
     ({'ROUTE': "{'ground': {'net': 'GND', 'pads': 'soild'}}"}, 'ground pads must be one of'),
+    # two grounds share the board
+    ({'ROUTE': "{'ground': [{'net': 'GND'}, {'net': 'LED'}]}"}, 'ground LED needs an `area`'),
+    ({'ROUTE': "{'ground': {'net': 'GND', 'area': [[0, 0], [5, 0], [5, 5]]}}"}, 'the first ground, GND, is poured over the whole board'),
+    ({'ROUTE': "{'ground': [{'net': 'GND'}, {'net': 'LED', 'area': {'rect': [0, 0, 9, 9]}}, {'net': '+5V', 'area': {'rect': [2, 2, 5, 5]}}]}"},
+     'the areas of +5V and LED overlap'),
+    ({'ROUTE': "{'ground': [{'net': 'GND'}, {'net': 'LED', 'area': {'rect': [40, 0, 49, 9]}}]}"}, 'the area of LED is not on the board'),
+    ({'ROUTE': "{'ground': [{'net': 'GND'}, {'net': 'LED', 'area': {'rect': [0, 0, 9]}}]}"}, 'the area of LED: '),
+    ({'ROUTE': "{'ground': ['GND']}"}, 'ground must be a dict, or a list of them'),
     ({'ROUTE': "{'hand_laid': ['USB_DP']}"}, "hand_laid names 'USB_DP', which is no net"),
     ({'SETUP': "{'layer': 2}"}, "SETUP: unknown key 'layer', did you mean 'layers'?"),
     ({'SETUP': "{'rules': {'min_trak': 0.2}}"}, "SETUP rules: unknown key 'min_trak', did you mean 'min_track'?"),
@@ -115,10 +123,9 @@ def test_the_fab_decides_what_is_too_small(judge):
 
 
 @pytest.mark.parametrize('changes, what', [
-    ({'SETUP': "{'layers': 6}"}, '6 copper layers'),
     ({'design': GOOD['design'].replace(R0603, 'Package_DFN_QFN:QFN-48-1EP_5x5mm_P0.35mm_EP3.7x3.7mm')}, 'lead pitch under 0.4 mm: R1'),
     ({'design': GOOD['design'].replace(R0603, 'Package_BGA:Alliance_TFBGA-54_8x8mm_Layout9x9_P0.8mm')}, 'ball-grid parts: R1'),
-    ({'design': GOOD['design'].replace("2: 'LED'}", "2: 'AGND'}")}, 'more than one ground net (AGND, GND)'),
+    ({'design': GOOD['design'].replace("2: 'LED'}", "2: 'AGND'}")}, 'more than one ground net, and no copper for AGND: ROUTE takes a list'),
 ])
 def test_what_no_board_has_shown_is_listed_and_does_not_stop_the_build(judge, changes, what):
     report = judge(**changes)

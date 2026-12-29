@@ -153,6 +153,14 @@ class Board:
         c = self.constraints()
         return mech.outline_points(c if isinstance(c, dict) else mech.load(c))
 
+    def grounds(self, ground):
+        """ROUTE's `ground` as a list, one entry for each ground net, each `area` from the drill origin with Y up."""
+        from . import mech, shapes
+        c = self.constraints()
+        c = mech.validate(c) if isinstance(c, dict) else mech.load(c)
+        return [{**g, 'area': mech.up(c, shapes.polygon(shapes.normal(g['area'])))} if g.get('area') else g
+                for g in ([ground] if isinstance(ground, dict) else ground or [])]
+
     def cutouts(self):
         """The points of every cut-out in the same frame (mech.cutout_points)."""
         from . import mech
@@ -204,6 +212,7 @@ def _layout(b, done, **_):
 def _route(b, done, engine=None, **_):
     from . import route
     opts = dict(_get(b.m, 'route', {}) or {})
+    opts['ground'] = b.grounds(opts.get('ground'))
     attempts = max(1, int(opts.pop('attempts', 1)))
     if engine:
         opts['engine'] = engine.split('+') if isinstance(engine, str) else engine

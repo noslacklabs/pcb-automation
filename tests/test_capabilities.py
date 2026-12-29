@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from pcb_automation import pipeline
+from pcb_automation import pipeline, worker
 
 pytestmark = [pytest.mark.copper, pytest.mark.cad]
 BOARDS = Path(__file__).resolve().parent / 'boards'
@@ -41,6 +41,33 @@ def test_a_symbol_of_several_units(tmp_path):
 def test_two_planes_on_four_layers(tmp_path):
     stages, _ = build('planes4', tmp_path)
     assert stages['route']['drc']['errors'] == 0 and stages['fab']['ok']
+
+
+def test_six_layers(tmp_path):
+    stages, out = build('planes6', tmp_path)
+    assert stages['check']['unproven'] == [] and stages['route']['tracks_on_plane_layers']['segments'] == 0
+    assert len(list((out / 'fab' / 'gerbers').glob('*-In*'))) == 4
+
+
+def test_two_grounds(tmp_path):
+    stages, out = build('grounds', tmp_path)
+    assert stages['check']['unproven'] == [] and stages['check']['notes'] == ['GND and AGND meet in NT1']
+    copper = worker.call(f"{Path(__file__).with_name('pcb_jobs.py')}:fills", pcb=str(out / 'grounds.kicad_pcb'))
+    quiet = copper['AGND F.Cu']
+    assert quiet['box'] == pytest.approx([18, 1, 39, 21], abs=0.1) and quiet['pieces'] == 1 and quiet['area'] > 300
+    assert copper['GND F.Cu']['area'] > 200 and copper['AGND B.Cu']['area'] > 300
+
+
+def test_grounds_that_meet_in_a_second_place_are_a_short(tmp_path):
+    """Mutation: a track of GND into the quiet part, by hand, onto a pad of AGND."""
+    script = tmp_path / 'grounds.py'
+    text = (BOARDS / 'grounds.py').read_text(encoding='utf-8').replace('Path(__file__).resolve().parent', repr(str(BOARDS)))
+    script.write_text(text + """    from pcb_automation.board import add_track
+    page = board.frame.page
+    add_track(board.b, board.net('GND'), page(13, 11), page(*board.pad_xy('U1', 11)), 0, 0.2, locked=True)
+""", encoding='utf-8')
+    result = pipeline.run(script, out=tmp_path / 'out', redraw=False)
+    assert result['stopped_at'] == 'layout' and 'shorting_items' in pipeline.summary(result), pipeline.summary(result)
 
 
 def test_rounded_and_sloped_edges_and_cut_outs(tmp_path):

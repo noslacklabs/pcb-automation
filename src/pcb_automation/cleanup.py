@@ -100,19 +100,18 @@ def signal_layers(b):
 
 
 # ---------------------------------------------------------------------- removing router copper
-def clear_copper_areas(b, ground='GND', clearance=0.15):
+def clear_copper_areas(b, grounds=('GND',), clearance=0.15):
     """Remove the router's (unlocked) tracks and vias of other nets that reach into a hand-drawn copper area.
 
     Freerouting gets such areas as planes but still routes through them, which splits the fill.
     Ground copper inside them goes too, locked or not. `close_gaps` reconnects what this opens.
     """
-    areas = [z for z in b.Zones() if not z.GetIsRuleArea() and z.GetNetname() != ground
+    areas = [z for z in b.Zones() if not z.GetIsRuleArea() and z.GetNetname() not in grounds
              and z.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu)]
-    found = b.FindNet(ground)
-    gnd = found.GetNetCode() if found is not None else -1
+    gnd = {b.FindNet(net).GetNetCode() for net in grounds if b.FindNet(net) is not None}
     gone = []
     for t in list(b.GetTracks()):
-        if t.IsLocked() and t.GetNetCode() != gnd:
+        if t.IsLocked() and t.GetNetCode() not in gnd:
             continue
         for z in areas:
             if t.GetNetCode() == z.GetNetCode():
@@ -161,11 +160,13 @@ PAD_CONNECTIONS = {'thermal': 'ZONE_CONNECTION_THERMAL', 'solid': 'ZONE_CONNECTI
 
 
 def pour_ground(b, net='GND', layers=('F.Cu', 'B.Cu'), clearance=0.25, min_width=0.2, thermal_gap=0.3, spoke=0.4,
-                pads='thermal'):
+                pads='thermal', area=None):
     """A ground pour over the whole board on each given layer, replacing any ground pour already there.
 
     `pads`: 'thermal' (reliefs on every pad), 'solid_smd' (reliefs on through-hole pads only: a small
     SMD pad between its neighbours has no room for two spokes) or 'solid'.
+    `area`: the part of the board that is this ground's own, as points from the drill origin with Y up. It wins over the pour of
+    the whole board and gives way to hand-drawn copper areas.
     """
     gnd = b.FindNet(net)
     if gnd is None:
@@ -178,11 +179,19 @@ def pour_ground(b, net='GND', layers=('F.Cu', 'B.Cu'), clearance=0.25, min_width
     outline = pcbnew.SHAPE_POLY_SET()
     b.GetBoardPolygonOutlines(outline, False)
     edge = outline.Outline(0)
+    points = [edge.CPoint(i) for i in range(edge.PointCount())]
+    if area:
+        origin = b.GetDesignSettings().GetAuxOrigin()
+        points = [pcbnew.VECTOR2I(origin.x + MM(x), origin.y - MM(y)) for x, y in area]
+        for z in b.Zones():                                 # room between the whole board's pour (0) and hand-drawn copper
+            if not z.GetIsRuleArea() and z.GetAssignedPriority() and z not in old and not z.GetZoneName().endswith(' area'):
+                z.SetAssignedPriority(z.GetAssignedPriority() + 1)
     for layer in ids:
         z = pcbnew.ZONE(b)
         z.SetLayer(layer)
         z.SetNet(gnd)
-        z.SetZoneName(f'{net} {b.GetLayerName(layer)}')
+        z.SetZoneName(f'{net} {b.GetLayerName(layer)}' + (' area' if area else ''))
+        z.SetAssignedPriority(1 if area else 0)
         z.SetMinThickness(MM(min_width))
         z.SetLocalClearance(MM(clearance))
         z.SetPadConnection(getattr(pcbnew, PAD_CONNECTIONS[pads]))
@@ -191,8 +200,8 @@ def pour_ground(b, net='GND', layers=('F.Cu', 'B.Cu'), clearance=0.25, min_width
         z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
         o = z.Outline()
         o.NewOutline()
-        for i in range(edge.PointCount()):
-            o.Append(edge.CPoint(i))
+        for p in points:
+            o.Append(p)
         b.Add(z)
     return old                              # the caller keeps the removed zones referenced until it is done
 

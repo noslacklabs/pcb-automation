@@ -191,16 +191,16 @@ def outline_box(c):
 def outline_points(c):
     """The outline's points in the frame of outline_box: a cut or rounded corner does not show in the box."""
     c = validate(c)
-    return _up(c, shapes.polygon(shapes.normal(c['outline'])))
+    return up(c, shapes.polygon(shapes.normal(c['outline'])))
 
 
 def cutout_points(c):
     """The points of every cut-out, in the same frame."""
     c = validate(c)
-    return [_up(c, shapes.polygon(shapes.normal(s))) for s in c['cutouts']]
+    return [up(c, shapes.polygon(shapes.normal(s))) for s in c['cutouts']]
 
 
-def _up(c, points):
+def up(c, points):
     return [[x, y if c['frame']['y'] == 'up' else -y] for x, y in points]
 
 

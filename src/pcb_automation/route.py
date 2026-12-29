@@ -68,7 +68,7 @@ def _say(*words):
     print(time.strftime('%H:%M:%S'), *words, flush=True)
 
 
-def _engine_freerouting(pcb, work, passes=30, ground='GND', reuse=False):
+def _engine_freerouting(pcb, work, passes=30, ground=('GND',), reuse=False):
     """Worker job: export, Freerouting, import, and the clean-up only Freerouting needs.
 
     `reuse` skips the router and imports its last session again (same unrouted board only).
@@ -93,11 +93,16 @@ def _engine_freerouting(pcb, work, passes=30, ground='GND', reuse=False):
             _say('WARNING: the run looks interrupted (optimiser', ran.get('optimiser_seconds'), 's,', ran.get('gui_errors'),
                  'window errors): the session is probably incomplete')
     freerouting.import_ses(b, ses)
-    in_areas = cleanup.clear_copper_areas(b, ground)
+    in_areas = cleanup.clear_copper_areas(b, set(ground))
     cleanup.fill(b)                 # the next engine and the open count must see the planes connect
     pcbnew.SaveBoard(str(pcb), b)
     _say('session imported;', len(in_areas), 'router items removed from hand-drawn copper areas')
     return {**ran, 'passes': passes, 'reused': bool(reuse), 'session': str(ses), 'removed_from_copper_areas': len(in_areas)}
+
+
+def _grounds(ground):
+    """`ground` as a list of complete entries."""
+    return [{'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], **g} for g in ([ground] if isinstance(ground, dict) else ground or [])]
 
 
 def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, silk=True, rounds=3, sizes=None):
@@ -110,19 +115,25 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
     keep = cleanup.prune_hand_laid(b, hand_laid)        # removed items stay referenced until the end (SWIG)
     out = {'removed_from_hand_laid_nets': len(keep)}
     _say('finish:', len(keep), 'router items removed from the hand-laid nets')
-    if ground:
-        net = ground.get('net', 'GND')
-        keep += cleanup.pour_ground(b, net, ground.get('layers', ['F.Cu', 'B.Cu']),
-                                    pads=ground.get('pads', 'thermal')) or []
+    grounds = _grounds(ground)
+    for g in grounds:
+        keep += cleanup.pour_ground(b, g['net'], g['layers'], pads=g.get('pads', 'thermal'), area=g.get('area')) or []
+        _say(g['net'], 'poured on', ', '.join(g['layers']))
+    if grounds:
         cleanup.fill(b)
         pcbnew.SaveBoard(str(pcb), b)
-        _say('ground poured on', ', '.join(ground.get('layers', ['F.Cu', 'B.Cu'])))
-        if ground.get('stitch'):
-            out['stitching_vias'] = cleanup.stitch(b, net, ground['stitch'])
+        out.update({'island_vias': 0, 'islands_without_room': 0})
+    for g in grounds:
+        if g.get('stitch'):
+            n = cleanup.stitch(b, g['net'], g['stitch'])
+            out['stitching_vias'] = out.get('stitching_vias', 0) + n
             cleanup.fill(b)
-            _say(out['stitching_vias'], 'stitching vias')
-        out['island_vias'], out['islands_without_room'] = cleanup.stitch_islands(b, net)
-        _say(out['island_vias'], 'island vias;', out['islands_without_room'], 'islands without room')
+            _say(n, 'stitching vias')
+        added, stuck = cleanup.stitch_islands(b, g['net'])
+        out['island_vias'] += added
+        out['islands_without_room'] += stuck
+        _say(added, 'island vias;', stuck, 'islands without room')
+        cleanup.fill(b)
     cleanup.fill(b)
     pcbnew.SaveBoard(str(pcb), b)
     out.update({'shorts_removed': 0, 'gaps_closed': 0, 'left_open': []})
@@ -147,9 +158,10 @@ def _finish(pcb, hand_laid=(), ground=None, gap_width=0.15, gap_clearance=0.15, 
         out['left_open'] = left
         cleanup.fill(b)
         stitched = 0
-        if ground:                      # new tracks can cut a piece off a pour: tie every piece down again
-            stitched, _ = cleanup.stitch_islands(b, ground.get('net', 'GND'), in_pads=True)
-            out['island_vias'] += stitched
+        for g in grounds:               # new tracks can cut a piece off a pour: tie every piece down again
+            added = cleanup.stitch_islands(b, g['net'], in_pads=True)[0]
+            stitched += added
+            out['island_vias'] += added
             cleanup.fill(b)
         pcbnew.SaveBoard(str(pcb), b)
         _say(f'round {n + 1}:', closed, 'closed,', len(left), 'left open,', stitched, 'island vias')
@@ -184,7 +196,8 @@ def route(pcb, engine='copper', *, hand_laid=None, ground=None, budget=None, pla
 
     `hand_laid`: nets laid in full by recipes (default: what the layout stage recorded).
     `ground`: {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': pitch, 'pads': 'thermal'} pours
-    ground on the outer layers after routing and ties the pours together (cleanup.pour_ground).
+    ground on the outer layers after routing and ties the pours together (cleanup.pour_ground). A list of these, for more
+    than one ground: each after the first has an 'area' (points from the drill origin, Y up) that is its own.
     `budget` (seconds) and `plan` go to Copper's
     router, `passes` to Freerouting; `reuse` imports Freerouting's last session instead of running it
     (the board must be the unrouted one that session was made from). `time_limit` stops the engine
@@ -231,7 +244,7 @@ def route(pcb, engine='copper', *, hand_laid=None, ground=None, budget=None, pla
                 first = not any(r['engine'] == 'freerouting' for r in report['router'])
                 ran = worker.call('pcb_automation.route:_engine_freerouting', pcb=str(pcb),
                                   work=str(work if first else work / f'pass-{i + 1}'), passes=passes,
-                                  ground=(ground or {}).get('net', 'GND'), reuse=reuse and first, log=log, timeout=time_limit)
+                                  ground=[g['net'] for g in _grounds(ground)] or ['GND'], reuse=reuse and first, log=log, timeout=time_limit)
             open_now = kicad.drc(pcb, parity=False)['unrouted']
             report['router'].append({**ran, 'engine': e, 'open_after': open_now, 'wall_seconds': round(time.time() - t1, 1)})
         report['router_seconds'] = round(time.time() - t0, 1)

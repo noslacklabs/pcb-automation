@@ -139,6 +139,7 @@ the gap between its pads: a TSSOP-8 INA240 or an MSOP-10 INA226 fits, a SOIC-8 I
 | `FAB` | `'jlcpcb'` (default), `'pcbway'`, `'oshpark'`, or a JSON file next to the script (below) | check, schematic, layout, fab |
 | `SETUP` | `{'layers': 2, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
 | `ROUTE` | `{'engine': 'copper', 'ground': {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': 5.0, 'pads': 'solid_smd'}, 'gap_track': (0.2, 0.15)}`; also `passes`, `budget` (s), `time_limit` (s), `attempts` | route |
+| `ROUTE`, two grounds | `'ground': [{'net': 'GND', 'stitch': 5.0}, {'net': 'AGND', 'area': {'rect': [18, 1, 39, 21]}, 'stitch': 5.0}]`: the first is poured over the whole board, each other one over its `area` (a shape as in the constraints, in their frame). Let them meet in one place, a `Device:NetTie_2` with a `NetTie:` footprint on the border, `not_assembled` | route |
 | `CURRENTS` | `{'rise': 10, 'paths': [('VIN', 3.0, 'J1', 'F1'), ('GND', 3.0, 'U1', 'J1')]}`: net, amperes r.m.s., from, to (a part, or a pad as `U1.33`); `outer` and `inner` copper in um | check, route |
 | `CONSTRAINTS`, `MODEL` | `'constraints.json'`, `'enclosure.py:model'` | check, layout, interference |
 | `FAB_REFS` | `['Resistor_SMD:*']`: references on the silkscreen only where they fit | layout |

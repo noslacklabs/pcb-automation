@@ -25,10 +25,9 @@ from . import ampacity, config, fabs, geometry, guard, kicad, mech, shapes
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
             'CURRENTS', 'MODEL', 'OUTPUT')
 SETUP = ('layers', 'layer_names', 'planes', 'rules', 'netclasses', 'class_nets', 'title')       # Board.setup's arguments
-GROUND = ('net', 'layers', 'stitch', 'pads')
+GROUND = ('net', 'layers', 'stitch', 'pads', 'area')
 PADS = ('thermal', 'solid_smd', 'solid')
 MAX_LAYERS = 6                  # keep-outs and plane handling know four inner layers
-PROVEN_LAYERS = (2, 4)
 PROVEN_PITCH = 0.4              # mm; the finest lead pitch a finished board has had
 REFUSED = {'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
 MEANT = {'cutouts': ('slots', 'slot', 'inner', 'openings', 'windows'),
@@ -85,8 +84,6 @@ def _setup(setup, nets):
     if not isinstance(layers, int) or layers < 2 or layers % 2 or layers > MAX_LAYERS:
         problems.append(f'SETUP: {layers!r} copper layers are not supported (2, 4 or {MAX_LAYERS})')
         layers = 2
-    elif layers not in PROVEN_LAYERS:
-        unproven.append(f'{layers} copper layers')
     copper = ['F.Cu', *(f'In{i}.Cu' for i in range(1, layers - 1)), 'B.Cu']
     for name in setup.get('planes') or ():
         if name not in copper[1:-1]:
@@ -115,7 +112,31 @@ def _short(net):
     return net.rsplit('/', 1)[-1]
 
 
-def _route(route, nets, copper):
+def _ground_areas(grounds, poly):
+    """What is wrong with the parts of the board that several grounds share it in."""
+    problems, areas = [], []
+    for i, g in enumerate(grounds):
+        net, area = g.get('net', 'GND'), g.get('area')
+        if not area:
+            if i:
+                problems.append(f'ROUTE: ground {net} needs an `area`: only the first ground is poured over the whole board')
+            continue
+        if not i:
+            problems.append(f'ROUTE: the first ground, {net}, is poured over the whole board and has no `area`')
+        try:
+            area = shapes.polygon(shapes.normal(area))
+        except shapes.ShapeError as error:
+            problems.append(f'ROUTE: the area of {net}: {error}')
+            continue
+        if poly and not any(geometry.point_in_polygon(x, y, poly) for x, y in area) and shapes.gap(area, poly) > 0:
+            problems.append(f'ROUTE: the area of {net} is not on the board')
+        problems += [f'ROUTE: the areas of {net} and {other} overlap' for other, a in areas
+                     if shapes.gap(area, a) < 1e-6 or geometry.point_in_polygon(*area[0], a) or geometry.point_in_polygon(*a[0], area)]
+        areas.append((net, area))
+    return problems
+
+
+def _route(route, nets, copper, poly=None):
     from . import route as stage
     known = [k for k in inspect.signature(stage.route).parameters if k not in ('pcb', 'log', 'restart')] + ['attempts']
     problems = _unknown(route, known, 'ROUTE')
@@ -125,8 +146,12 @@ def _route(route, nets, copper):
     have = {_short(n) for n in nets}
     problems += [f'ROUTE: hand_laid names {n!r}, which is no net of the design' for n in route.get('hand_laid') or ()
                  if _short(n) not in have]
-    ground = route.get('ground')
-    if ground:
+    grounds = route.get('ground') or []
+    grounds = [grounds] if isinstance(grounds, dict) else grounds
+    if not isinstance(grounds, (list, tuple)) or not all(isinstance(g, dict) for g in grounds):
+        return [*problems, f'ROUTE: ground must be a dict, or a list of them, not {route["ground"]!r}']
+    problems += _ground_areas(grounds, poly)
+    for ground in grounds:
         problems += _unknown(ground, GROUND, 'ROUTE ground')
         if ground.get('net', 'GND') not in nets:
             problems.append(f"ROUTE: ground pours {ground.get('net', 'GND')!r}, which is no net of the design")
@@ -195,10 +220,24 @@ def _parts(design):
                   and any(float(v) < PROVEN_PITCH for v in _PITCH.findall(p.footprint)))
     if fine:
         out.append(f'lead pitch under {PROVEN_PITCH} mm: ' + ', '.join(fine))
-    grounds = sorted(n for n in design.nets() if _GROUND.search(_short(n).upper()))
-    if len(grounds) > 1:
-        out.append(f'more than one ground net ({", ".join(grounds)}): pours and stitching know one')
     return out
+
+
+def _grounds(design, route):
+    """(unproven, notes): ground nets without copper of their own, and where the grounds meet."""
+    grounds = sorted(n for n in design.nets() if _GROUND.search(_short(n).upper()))
+    given = route.get('ground')
+    poured = [_short(g.get('net', 'GND')) for g in ([given] if isinstance(given, dict) else given or []) if isinstance(g, dict)]
+    bare = [n for n in grounds if _short(n) not in poured]
+    unproven = [f'more than one ground net, and no copper for {", ".join(bare)}: ROUTE takes a list of grounds, each with its area'] \
+        if len(grounds) > 1 and bare else []
+    notes, first = [], next((n for n in grounds if _short(n) in poured[:1]), grounds[0] if grounds else None)
+    for n in grounds:
+        if n != first:
+            joints = sorted(p.ref for p in design.parts.values() if {n, first} <= set(p.pins.values()) and len(p.pins) == 2)
+            notes.append(f'{_short(first)} and {_short(n)} meet in {", ".join(joints)}' if joints else
+                         f'no two-pin part joins {_short(first)} and {_short(n)}: they are apart, as for an isolated supply')
+    return unproven, notes
 
 
 def _footprints(design, own, model):
@@ -307,7 +346,7 @@ def check(board, stages=()):
     if later:
         if not callable(getattr(m, 'layout', None)):
             problems.append('the script defines no layout(board)')
-        before = len(problems)
+        before, poly = len(problems), None
         c = _value(m, 'constraints', problems, (dict, str, Path), 'a dict or a file name')
         if c is None and len(problems) == before:
             problems.append('the script defines no CONSTRAINTS')
@@ -320,9 +359,13 @@ def check(board, stages=()):
                 c = c if isinstance(c, dict) else mech.read(board.script.parent / c)
                 bad, more, outside = _constraints(c, design.parts, board.fab)
                 problems, unproven, notes = problems + bad, unproven + more, notes + outside
+                poly = shapes.polygon(shapes.normal(mech.validate(c)['outline'])) if not bad else None
             except (OSError, ValueError) as error:
                 problems.append(f'CONSTRAINTS: {error}')
-        problems += _route(_value(m, 'route', problems) or {}, nets, copper)
+        route = _value(m, 'route', problems) or {}
+        problems += _route(route, nets, copper, poly)
+        bad, more = _grounds(design, route)
+        unproven, notes = unproven + bad, notes + more
         problems += ampacity.problems(_value(m, 'currents', problems) or {}, design)
     wrong = _function(target) if target else None
     problems += [wrong] if wrong else []
