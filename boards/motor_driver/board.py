@@ -68,13 +68,14 @@ def design():
     C('C5', '100nF', '+12V')
 
     # ------------------------------------------------------------------ the bridge
-    # its own current-sense output (CS) is switched off by CS_DIS: the shunt does the measuring
+    # its own current-sense output (CS) is switched off by CS_DIS: the shunt does the measuring. CS must not be left open, though
+    # (datasheet, table 1): 1k to ground
     # VBAT and CP serve an N-FET for reverse polarity; Q1 does that here, so VBAT sits on the supply and CP is open
     d.part('U1', 'Driver_Motor:VNH5019A-E', 'VNH5019ATR-E', 'Package_SO:ST_MultiPowerSO-30',
            {1: 'OUTA', 25: 'OUTA', 30: 'OUTA', 33: 'OUTA', 15: 'OUTB', 16: 'OUTB', 21: 'OUTB', 32: 'OUTB',
             3: '+12V', 12: '+12V', 13: '+12V', 23: '+12V', 31: '+12V',
             18: 'GND', 19: 'GND', 20: 'GND', 26: 'GND', 27: 'GND', 28: 'GND',
-            4: 'U1_INA', 5: 'U1_ENA', 6: 'U1_CSDIS', 7: 'U1_PWM', 9: 'U1_ENB', 10: 'U1_INB', 8: None, 11: None,
+            4: 'U1_INA', 5: 'U1_ENA', 6: 'U1_CSDIS', 7: 'U1_PWM', 9: 'U1_ENB', 10: 'U1_INB', 8: 'U1_CS', 11: None,
             2: None, 14: None, 17: None, 22: None, 24: None, 29: None},
            MPN='VNH5019ATR-E', Manufacturer='STMicroelectronics', LCSC='C2653552')
     for ref, name in (('R4', 'INA'), ('R5', 'ENA'), ('R6', 'PWM'), ('R7', 'ENB'), ('R8', 'INB')):
@@ -83,6 +84,7 @@ def design():
         R(ref, '10k', f'U1_{name}', 'GND')
     for ref, name in (('R12', 'ENA'), ('R13', 'ENB'), ('R14', 'CSDIS')):
         R(ref, '10k', '+3V3', f'U1_{name}')
+    R('R16', '1k', 'U1_CS', 'GND')
 
     # ------------------------------------------------------------------ motor and current sense
     d.part('R1', 'Device:R_Shunt', '20mR 1% WSK2512R0200FEA', 'Resistor_SMD:R_Shunt_Vishay_WSK2512_6332Metric_T1.19mm',
@@ -173,6 +175,7 @@ def layout(board):
         put(ref, 14.875, v, 0 if ref in PULL_UP else 180, 'origin')      # the bridge's side is its right pad
     for ref, v in (('R4', 32.3), ('R5', 30.5), ('R6', 28.7), ('R7', 26.9), ('R8', 25.1)):
         put(ref, 10.6, v, 0, 'origin')
+    put('R16', 13.4, 20.2, 180, 'origin')         # CS sits between PWM and ENB: down through a via beside its pin
     put('C7', 10.6, 37.4, 0, 'origin')
     put('C8', 10.6, 34.3, 180, 'origin')          # ISENSE filter
     put('R15', 14.875, 35.2, 180, 'origin')
@@ -222,6 +225,11 @@ def layout(board):
     for v in (31.4, 29.6, 26.0):
         lay('+3V3', (12.1, v), (12.9, v), width=0.4, layer='B.Cu')
         lay('+3V3', (12.9, v), (14.05, v), width=0.4)
+
+    via('U1_CS', (16.65, 27.15), (15.3, 20.2))
+    lay('U1_CS', (17.875, 27.5), (16.65, 27.15), width=0.25)
+    lay('U1_CS', (16.65, 27.15), (16.65, 21.55), (15.3, 20.2), width=0.25, layer='B.Cu')
+    lay('U1_CS', (15.3, 20.2), (14.225, 20.2), width=0.25)
 
     # ------------------------------------------------------------------ and copper areas over it
     area('VIN', (10.1, 2.7), (13.6, 2.7), (13.6, 8.6), (14.4, 9.2), (14.4, 12.9), (10.1, 12.9))
