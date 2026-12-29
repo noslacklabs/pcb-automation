@@ -52,14 +52,16 @@ def config_dir():
     return _config_home() / '10.0'
 
 
-def _slim(table, names):
-    """A library table with only the libraries in `names`."""
-    head, rows = table[:table.index('(lib ')] if '(lib ' in table else table, []
-    for m in _LIB.finditer(table):
-        if (m.group(1) or m.group(2)) in names:
-            end = table.find('\n', m.start())
-            rows.append('\t' + table[m.start():end if end > 0 else None].strip())
-    return head.rstrip() + '\n' + '\n'.join(rows) + '\n)\n' if '(lib ' in table else table
+def _slim(tables, names):
+    """One library table with only the libraries in `names`, each from the first of `tables` (their texts) that has it."""
+    head, rows = tables[0][:tables[0].index('(lib ')] if '(lib ' in tables[0] else tables[0].rstrip().removesuffix(')'), {}
+    for table in tables:
+        for m in _LIB.finditer(table):
+            name = m.group(1) or m.group(2)
+            if name in names and name not in rows:
+                end = table.find('\n', m.start())
+                rows[name] = '\t' + table[m.start():end if end > 0 else None].strip()
+    return head.rstrip() + '\n' + ''.join(row + '\n' for row in rows.values()) + ')\n'
 
 
 @contextlib.contextmanager
@@ -68,16 +70,17 @@ def only_libraries(symbols, footprints, folder):
 
     kicad-cli loads every library of the user's tables on each ERC and DRC: 222 symbol and 155 footprint libraries, about
     4 of the 5 seconds such a call takes. With the ones a board uses, the reports are the same. It also makes the verdict
-    independent of the settings of whoever runs it, and of whether KiCad was ever opened here. Where the tables cannot be
-    found, nothing changes.
+    independent of the settings of whoever runs it, and of whether KiCad was ever opened here: KiCad's own table comes first,
+    the user's only for what is not in it. (A table KiCad 10 writes on its first start may be one row that refers to its own.)
+    Where the tables cannot be found, nothing changes.
     """
     tables = {}
     for name, names in (('sym-lib-table', symbols), ('fp-lib-table', footprints)):
-        source = next((f for f in (config_dir() / name, config.kicad_share() / 'template' / name) if f.is_file()), None)
-        if source is None:
+        sources = [f for f in (config.kicad_share() / 'template' / name, config_dir() / name) if f.is_file()]
+        if not sources:
             yield
             return
-        tables[name] = _slim(source.read_text(encoding='utf-8'), set(names))
+        tables[name] = _slim([f.read_text(encoding='utf-8') for f in sources], set(names))
     key = hashlib.sha256('\0'.join(tables.values()).encode('utf-8')).hexdigest()[:16]
     home = Path(folder).resolve() / key
     (home / '10.0').mkdir(parents=True, exist_ok=True)

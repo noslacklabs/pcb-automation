@@ -26,6 +26,7 @@ if errorlevel 1 (
 docker info --format "{{.OSType}}" | findstr /i linux >nul
 if errorlevel 1 (
     echo Docker runs Windows containers here: switch Docker Desktop to Linux containers and run this command again.
+    echo Or install KiCad 10 ^(https://www.kicad.org/download/^) and run   pcba setup
     exit /b 2
 )
 set "IMAGE=pcb-automation:windows"

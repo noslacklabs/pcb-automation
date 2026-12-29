@@ -233,6 +233,7 @@ def _there(path):
 
 def _parser():
     parser = argparse.ArgumentParser(prog='pcba', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='version', version=f'pcb-automation {__version__}')
     commands = parser.add_subparsers(dest='command', required=True, metavar='command')
 
     def command(name, about, answers=True):

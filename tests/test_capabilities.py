@@ -62,10 +62,10 @@ FAULTS = [
     # one that nobody asked for
     ("board.cutout({'circle': [35, 8], 'diameter': 2})", 'fab', 'the board has a cut-out that the constraints do not ask for, around (35.00, 8.00)'),
     # a track by hand across the long slot
-    ("__import__('pcb_automation.recipes', fromlist=['x']).lay(board, 'IN1', [board.pad_xy('J1', 3), (16, board.pad_xy('J1', 3)[1])])",
+    ("__import__('pcb_automation.recipes', fromlist=['x']).lay(board, 'IN1', [board.pad_xy('J1', 3), (14.5, board.pad_xy('J1', 3)[1])])",
      'layout', 'copper_edge_clearance'),
-    # a part over the square one
-    ("board.put('C1', 20, 13)", 'layout', 'copper_edge_clearance'),
+    # a part over the edge of the round one
+    ("board.put('C1', 33, 17.5)", 'layout', 'copper_edge_clearance'),
 ]
 
 
