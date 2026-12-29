@@ -47,9 +47,10 @@ jobs:
           - {name: acceptance rp2040, tests: tests/test_acceptance.py -k rp2040}
           - {name: example, tests: tests/test_example_board.py tests/test_example_build.py tests/test_finish.py}
           - {name: capabilities and templates, tests: tests/test_capabilities.py tests/test_template.py}
-          - {name: everything else, tests: >-
+          - name: everything else
+            tests: >-
               tests --ignore=tests/test_acceptance.py --ignore=tests/test_example_board.py --ignore=tests/test_example_build.py
-              --ignore=tests/test_finish.py --ignore=tests/test_capabilities.py --ignore=tests/test_template.py}
+              --ignore=tests/test_finish.py --ignore=tests/test_capabilities.py --ignore=tests/test_template.py
     name: tests, ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7

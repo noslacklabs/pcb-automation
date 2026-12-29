@@ -16,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, copper, fabs, kicad, parity, pipeline, start
+from . import __version__, config, copper, fabs, kicad, parity, pipeline, start
 
 REPO = Path(__file__).resolve().parents[2]
 GUIDES = {'design': Path(__file__).resolve().parent / 'guide' / 'design.md',

@@ -53,12 +53,13 @@ def test_the_board_passes_every_gate(name, tmp_path):
 
 
 # ---------------------------------------------------------------------- one deliberate fault each
-def broken(name, tmp_path, file, was, now):
+def broken(name, tmp_path, file, was, now, *more):
     folder = tmp_path / name
     shutil.copytree(BOARDS / name, folder, ignore=shutil.ignore_patterns('__pycache__'))
-    text = (folder / file).read_text(encoding='utf-8')
-    assert text.count(was) == 1, f'{was!r} is {text.count(was)} times in {file}'
-    (folder / file).write_text(text.replace(was, now), encoding='utf-8')
+    for file, was, now in [(file, was, now), *more]:
+        text = (folder / file).read_text(encoding='utf-8')
+        assert text.count(was) == 1, f'{was!r} is {text.count(was)} times in {file}'
+        (folder / file).write_text(text.replace(was, now), encoding='utf-8')
     return pipeline.run(folder / 'board.py', out=tmp_path / 'out', redraw=False)
 
 
@@ -82,8 +83,13 @@ def test_a_supply_plane_that_is_not_poured_stops_the_rp2040_board(tmp_path):
 @pytest.mark.cad
 def test_a_board_without_its_cut_corners_does_not_fit_the_sensor_nodes_box(tmp_path):
     """Mutation: the outline is a plain rectangle, with the same bounding box. The lid's screw posts stand in its corners."""
-    report = broken('sensor_node', tmp_path, 'constraints.json',
-                    '[[2.5, 2.5], [39.5, 2.5], [46.5, 9.5], [46.5, 32.5], [9.5, 32.5], [2.5, 25.5]]',
-                    '[[2.5, 2.5], [46.5, 2.5], [46.5, 32.5], [2.5, 32.5]]')
+    board = ('constraints.json', '[[2.5, 2.5], [39.5, 2.5], [46.5, 9.5], [46.5, 32.5], [9.5, 32.5], [2.5, 25.5]]',
+             '[[2.5, 2.5], [46.5, 2.5], [46.5, 32.5], [2.5, 32.5]]')
+    report = broken('sensor_node', tmp_path / 'one', *board)            # the constraints only: the enclosure script says otherwise
+    assert report['stopped_at'] == 'check' and 'not what the enclosure script gives now' in str(report['stages']['check']['problems'])
+    script = ('enclosure.py', """[[PCB_X0, PCB_Y0], [PCB_X1 - c, PCB_Y0], [PCB_X1, PCB_Y0 + c], [PCB_X1, PCB_Y1],
+                    [PCB_X0 + c, PCB_Y1], [PCB_X0, PCB_Y1 - c]]""",
+              '[[PCB_X0, PCB_Y0], [PCB_X1, PCB_Y0], [PCB_X1, PCB_Y1], [PCB_X0, PCB_Y1]]')
+    report = broken('sensor_node', tmp_path / 'both', *board, script)
     assert report['stopped_at'] == 'interference'
     assert {(h['a'], h['b']) for h in report['stages']['interference']['overlaps']} == {('Main PCB', 'Enclosure base')}

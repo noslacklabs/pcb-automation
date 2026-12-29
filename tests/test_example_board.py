@@ -121,8 +121,17 @@ def test_a_board_without_its_drill_origin_fails_the_fab_and_interference_gates(c
     assert not f['ok'] and len(f['outside_outline']) == 17                 # every part is where the page puts it
     r = interference.check(f['files']['step'], f['files']['pos'], ENCLOSURE, outline_box=outline, no_model=f['no_model'])
     assert not r['ok'] and 'not where the outline is' in r['problems'][0]
-    # and as the pipeline runs them: the gates get the outline from the constraints, not from the board
-    report = pipeline.run(ROOT / 'examples' / 'usb_led' / 'board.py', out=copy.parents[1], stages=['fab', 'interference'])
+    # and as the pipeline runs them: a board changed after the route stage judged it goes no further
+    def run():
+        return pipeline.run(ROOT / 'examples' / 'usb_led' / 'board.py', out=copy.parents[1], stages=['fab', 'interference'])
+    report = run()
+    assert report['stopped_at'] == 'fab' and 'not the board the route stage judged' in pipeline.summary(report)
+    # were it judged like this, the gates get the outline from the constraints, not from the board
+    kept = copy.parent / pipeline.REPORT
+    done = json.loads(kept.read_text(encoding='utf-8'))
+    del done['stages']['route']['board_sha256']
+    kept.write_text(json.dumps(done), encoding='utf-8')
+    report = run()
     assert report['stopped_at'] == 'fab' and 'the constraints put it at' in pipeline.summary(report)
 
 
@@ -155,7 +164,7 @@ def test_the_layout_places_everything_and_matches_the_schematic_before_routing(b
     lay = report['layout']
     assert lay['footprints'] == 22 and lay['unplaced'] == [] and lay['problems'] == []     # 18 parts + 4 board-only holes
     assert lay['fixed'] == ['D1', 'D2', 'D3', 'H1', 'H2', 'H3', 'H4', 'J1', 'J2']
-    assert lay['mech'] == {'outline_points': 6, 'holes': ['H1', 'H2', 'H3', 'H4'], 'fixed': ['J1', 'J2', 'D1', 'D2', 'D3'],
+    assert lay['mech'] == {'outline_points': 6, 'cutouts': 0, 'holes': ['H1', 'H2', 'H3', 'H4'], 'fixed': ['J1', 'J2', 'D1', 'D2', 'D3'],
                            'keepouts': 1}
     assert lay['drc']['errors'] == 0 and lay['drc']['parity'] == 0 and lay['drc']['unrouted'] > 0
     assert lay['hand_laid'] == ['USB_DP', 'USB_DM'] and (lay['locked_tracks'], lay['locked_vias']) == (11, 2)
