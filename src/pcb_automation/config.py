@@ -8,6 +8,7 @@ A board script that reads files outside this repository has its own table there,
 
 import os
 import shutil
+import sys
 import tomllib
 from pathlib import Path
 
@@ -61,15 +62,32 @@ def require(section, key):
     return value
 
 
+def _standard_places():
+    """Where KiCad's installers put kicad-cli, newest KiCad 10 first (Linux packages put it on PATH)."""
+    if os.name == 'nt':
+        bases = [os.environ.get('ProgramFiles'), os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs')]
+        return [Path(b) / 'KiCad' / '10.0' / 'bin' / 'kicad-cli.exe' for b in bases if b]
+    if sys.platform == 'darwin':
+        return sorted(Path('/Applications').glob('KiCad*/KiCad.app/Contents/MacOS/kicad-cli'))
+    return []
+
+
+def kicad_share():
+    """The folder with KiCad's stock `symbols`, `footprints`, `3dmodels` and `template`."""
+    cli = kicad_cli()
+    mac = cli.parent.parent / 'SharedSupport'
+    return mac if mac.is_dir() else cli.parent.parent / 'share' / 'kicad'
+
+
 def kicad_cli():
-    """Path of kicad-cli: the configured KiCad folder, else whatever is on PATH."""
+    """Path of kicad-cli: the configured KiCad folder, else what is on PATH, else where KiCad's installer puts it."""
     folder = setting('kicad', 'bin')
     if folder:
         cli = Path(folder) / ('kicad-cli.exe' if os.name == 'nt' else 'kicad-cli')
         if not cli.is_file():
             raise ConfigError(f'no kicad-cli in {folder}')
         return cli
-    found = shutil.which('kicad-cli')
+    found = shutil.which('kicad-cli') or next((p for p in _standard_places() if p.is_file()), None)
     if not found:
         raise ConfigError(f'kicad-cli not found: set [kicad] bin in local.toml or {ENV[("kicad", "bin")]}')
     return Path(found)
@@ -78,13 +96,13 @@ def kicad_cli():
 def kicad_python():
     """KiCad's bundled Python (it has `pcbnew`): next to kicad-cli, or the running one when it has pcbnew."""
     import importlib.util
-    import sys
     if importlib.util.find_spec('pcbnew') is not None:
         return Path(sys.executable)
     folder = kicad_cli().parent
-    for name in ('python.exe', 'python3', 'python'):
-        if (folder / name).is_file():
-            return folder / name
+    mac = folder.parent / 'Frameworks' / 'Python.framework' / 'Versions' / 'Current' / 'bin' / 'python3'
+    for path in (folder / 'python.exe', folder / 'python3', folder / 'python', mac):
+        if path.is_file():
+            return path
     found = shutil.which('python3')         # Linux packages put pcbnew into the system Python
     if not found:
         raise ConfigError(f'no Python with pcbnew: none next to kicad-cli in {folder}')
@@ -94,7 +112,6 @@ def kicad_python():
 def cad_python():
     """A Python with build123d for the CAD jobs: [cad] python, else the running one when it has build123d."""
     import importlib.util
-    import sys
     named = setting('cad', 'python')
     if named:
         if not Path(named).is_file():
@@ -102,7 +119,7 @@ def cad_python():
         return Path(named)
     if importlib.util.find_spec('build123d') is not None:
         return Path(sys.executable)
-    raise ConfigError('no Python with build123d: install the "cad" extra (README, "Setup") or set [cad] python '
+    raise ConfigError('no Python with build123d: run ./pcba setup, or set [cad] python '
                       f'in local.toml or {ENV[("cad", "python")]}')
 
 

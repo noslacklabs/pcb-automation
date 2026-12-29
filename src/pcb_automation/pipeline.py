@@ -41,7 +41,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, config, fabs
+from . import __version__, config, fabs, guard
 
 STAGES = ('check', 'schematic', 'layout', 'route', 'fab', 'interference')
 REPORT, SUMMARY = 'pipeline.json', 'report.md'
@@ -165,6 +165,9 @@ def _schematic(b, done, redraw=True, **_):
     report = schematic.build(b.design, b.parent, redraw=redraw, files=[Path(f) for f in _get(b.m, 'files', [])],
                              part_field=formats['part_field'] if formats['assembles'] else None,
                              part_label=formats['part_label'])
+    weaker = guard.problems(b.sch.with_suffix('.kicad_pro'))
+    if weaker:
+        report['problems'], report['ok'] = weaker, False
     extra = getattr(b.m, 'check_schematic', None)
     if extra:
         report['extra'] = extra(b.design, report)
@@ -198,6 +201,10 @@ def _route(b, done, engine=None, **_):
                 or not (report.get('locked_copper') or {}).get('survived', True):
             break
     report['attempts'] = tries
+    weaker = guard.problems(b.pcb.with_suffix('.kicad_pro'), fabs.setup(_get(b.m, 'setup'), b.fab)['rules'],
+                            fabs.custom_rules(b.fab, _get(b.m, 'dru')))       # the files may have been edited since the layout stage
+    if weaker:
+        report['problems'], report['ok'] = [*report.get('problems', []), *weaker], False
     currents = _get(b.m, 'currents')
     if currents and report['ok']:
         from . import worker
@@ -421,6 +428,15 @@ def _before_ordering(f):
     return lines + list(f.get('notes', []))
 
 
+def relaxed(stages):
+    """What the board's script left out of the checks or vouched for itself, one line each: allowed, and not to be missed."""
+    lines = list((stages.get('check') or {}).get('relaxed', []))
+    pairs = (stages.get('interference') or {}).get('allowed')
+    if pairs:
+        lines.append('Overlaps the enclosure model allows: ' + '; '.join(f'{a} with {b}' for a, b in pairs) + '.')
+    return lines
+
+
 def verdict(report):
     """The report's heading. PASS is for a board that went through every stage; a run that has not ended says so."""
     if 'ok' not in report:
@@ -429,6 +445,23 @@ def verdict(report):
         return 'FAIL'
     missing = [s for s in STAGES if s not in report['stages']]
     return f"PASS so far, not finished ({', '.join(missing)} not run)" if missing else 'PASS'
+
+
+def digest(report):
+    """The report as data an agent can act on: report.md's content, without the raw numbers of pipeline.json."""
+    stages, f = report['stages'], report['stages'].get('fab') or {}
+    out = {'board': report['board'], 'ok': bool(report.get('ok')), 'verdict': verdict(report), 'stopped_at': report.get('stopped_at'),
+           'project': report['project'], 'report': str(Path(report['project']) / SUMMARY), 'fab': report.get('fab'),
+           'minutes': round(report.get('seconds', 0) / 60, 1), 'versions': report['versions'], 'stages': []}
+    for stage in STAGES:
+        r = stages.get(stage)
+        gate = 'not run' if r is None else 'fail' if not r['ok'] else 'not checked' if not r.get('checked', True) else 'pass'
+        out['stages'].append({'stage': stage, 'gate': gate, 'result': _line(stage, r) if r else '',
+                              'problems': _problems(stage, r) if r and not r['ok'] else []})
+    check = stages.get('check') or {}
+    return {**out, 'unproven': check.get('unproven', []), 'notes': check.get('notes', []), 'left_out_of_the_checks': relaxed(stages),
+            'to_verify_by_a_person': [line.removeprefix('- ') for line in _to_verify(stages) if line], 'before_ordering': _before_ordering(f) if f.get('files') else [],
+            'files': {k: v for k, v in f.get('files', {}).items() if v}}
 
 
 def summary(report):
@@ -458,6 +491,9 @@ def summary(report):
         lines += ['', *[f'- Unproven: {u} (docs/supported-boards.md).' for u in c.get('unproven', [])],
                   *[f'- Note: {n}.' for n in c.get('notes', [])]]
     lines += _to_verify(report['stages'])
+    left_out = relaxed(report['stages'])
+    if left_out:
+        lines += ['', "Left out of the checks by the board's script, or on its word alone:", '', *[f'- {line}' for line in left_out]]
     f = report['stages'].get('fab')
     if f and f.get('files'):
         root = Path(report['project'])

@@ -8,6 +8,8 @@ docs/supported-boards.md is the scope in words; this module applies it. Three ou
   does not have (cut-outs in the outline), or a size the fab does not make. The gate fails and the build stops.
 - `unproven`: the engine may do it, but no board has shown it. The build goes on, and the report lists it.
 - `notes`: what is probably a slip but may be meant.
+
+`relaxed` lists what the script leaves out of the checks or vouches for itself (guard.py): allowed, and named in the report.
 """
 
 import ast
@@ -17,7 +19,7 @@ import inspect
 import re
 from pathlib import Path
 
-from . import ampacity, config, fabs, geometry, kicad, mech
+from . import ampacity, config, fabs, geometry, guard, kicad, mech
 
 # the names a board script may define (pipeline.py), each also as a function in lower case
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
@@ -239,7 +241,7 @@ def check(board, stages=()):
     try:
         design = board.design
     except Exception as error:           # the script's own mistake, in its words
-        return {'ok': False, 'problems': [*problems, f'design(): {error}'], 'unproven': [], 'notes': []}
+        return {'ok': False, 'problems': [*problems, f'design(): {error}'], 'unproven': [], 'notes': [], 'relaxed': []}
     nets = design.nets()
     setup = _value(m, 'setup', problems) or {}
     bad, more, notes, copper = _setup(setup, nets)
@@ -272,5 +274,9 @@ def check(board, stages=()):
         problems += ampacity.problems(_value(m, 'currents', problems) or {}, design)
     wrong = _function(target) if target else None
     problems += [wrong] if wrong else []
-    return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'fab': board.fab['label'],
+    dru = _value(m, 'dru', problems, str, 'the text of a custom rules file') or ''
+    problems += [f'DRU: the rule {name!r} makes a finding less than an error: a check may not be switched off'
+                 for name in guard.rules_off(dru)]
+    relaxed = guard.relaxed(design, board.fab, dru, _value(m, 'currents', []) or {}, model=bool(target) or not later)
+    return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'relaxed': relaxed, 'fab': board.fab['label'],
             'parts': len(design.parts), 'nets': len(nets), 'layers': setup.get('layers', 2)}

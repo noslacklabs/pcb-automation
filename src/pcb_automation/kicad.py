@@ -220,7 +220,7 @@ def footprint_dir():
     """KiCad's stock footprint libraries: $KICAD10_FOOTPRINT_DIR, else next to the configured binaries."""
     if os.environ.get('KICAD10_FOOTPRINT_DIR'):
         return Path(os.environ['KICAD10_FOOTPRINT_DIR'])
-    return config.kicad_cli().parent.parent / 'share' / 'kicad' / 'footprints'
+    return config.kicad_share() / 'footprints'
 
 
 def footprint_libraries(project_dir):

@@ -1,0 +1,5 @@
+# scripts keep the line ends their interpreter needs, whatever git does elsewhere
+pcba text eol=lf
+*.cmd text eol=crlf
+*.sh text eol=lf
+Dockerfile text eol=lf

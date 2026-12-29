@@ -10,7 +10,8 @@ The work is done in KiCad's Python (worker.py), in this order:
 4. the board's own layout script `script(board)`: it places the remaining parts and lays the recipes.
 
 Then KiCad judges the result. The gate ('ok'): every part placed, no problem reported, no DRC
-error and no difference from the schematic. Open connections are expected here; the route stage
+error, no difference from the schematic, and the rules KiCad judged by are the ones set here (guard.py: the layout script
+runs with KiCad's API in its hands). Open connections are expected here; the route stage
 closes them.
 """
 
@@ -19,7 +20,7 @@ import json
 import shutil
 from pathlib import Path
 
-from . import fabs, kicad, mech, worker
+from . import fabs, guard, kicad, mech, worker
 
 REPORT = 'layout.json'
 
@@ -82,6 +83,7 @@ def build(sch, constraints, script=None, setup=None, dru=None, fab_refs=(), fab=
     unrouted_copy(pcb).parent.mkdir(exist_ok=True)
     shutil.copyfile(pcb, unrouted_copy(pcb))               # the route stage can start again from here
     report['drc'] = kicad.drc(pcb)
+    report['problems'] += guard.problems(pcb.with_suffix('.kicad_pro'), setup['rules'], dru)
     report['ok'] = not report['problems'] and report['drc']['errors'] == 0 and report['drc']['parity'] == 0
     (pcb.parent / REPORT).write_text(json.dumps(report, indent=1), encoding='utf-8')
     return report
