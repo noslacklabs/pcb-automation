@@ -23,7 +23,11 @@ Nothing outside this folder changes, and KiCad does not have to be opened first.
 On Debian and Ubuntu, Python needs the package `python3-venv` for this, or uv. KiCad's packages there have to include the symbols,
 the footprints and, for the enclosure check, the 3D models (`kicad-packages3d`).
 
-By hand it is the same three steps; `<python>` is KiCad's Python:
+On macOS KiCad's own Python is 3.9, older than the engine needs. Setup then makes the environment on Python 3.13 (with uv, which gets it
+when it is not there) or on a Python 3.11 to 3.14 of yours, and starts KiCad's own only for the jobs that need KiCad.
+
+By hand it is the same three steps; `<python>` is KiCad's Python (on macOS
+any 3.11 to 3.14, without `--system-site-packages`):
 
 ```
 uv venv .venv --python <python> --system-site-packages

@@ -110,13 +110,13 @@ heat, and whether the circuit is the right one. JLCPCB is the default board hous
 
 ## Status
 
-Version 0.5.0. Three boards of different kinds, designed by fresh agents from a short request, pass every gate
+Version 0.6.0.dev0. Three boards of different kinds, designed by fresh agents from a short request, pass every gate
 ([docs/acceptance.md](docs/acceptance.md)); their circuits have been compared with the datasheets, which found two wrong parts, both
 corrected ([docs/datasheets.md](docs/datasheets.md)). A 436-part board passes too. **None of them has been manufactured.**
 
-Tested on Linux with KiCad 10.0.4, in the Docker image and with `./pcba setup`. The engine was developed on Windows with KiCad 10.0.3;
-the one-step setup there is new and has only been tried on Linux. macOS has not been tried at all. The image is for x86-64, so Docker on
-an ARM machine emulates it, which is slower.
+Tested with KiCad 10.0.4: in the Docker image on Linux, and with `./pcba setup` on Linux, Windows and macOS, by building boards on every
+push ([boards.yml](.github/workflows/boards.yml)). The image is for x86-64, so Docker on an ARM machine emulates it, which is slower: use
+`./pcba setup` there.
 
 ## More
 
@@ -125,7 +125,8 @@ an ARM machine emulates it, which is slower.
 - [docs/how-it-works.md](docs/how-it-works.md): the pipeline stage by stage, the modules, how a board is declared and laid out
 - [docs/development.md](docs/development.md): working on the engine, its tests
 - [docs/bench.md](docs/bench.md), [docs/evaluation.md](docs/evaluation.md) and the status notes ([1](docs/status-phase1.md),
-  [2](docs/status-phase2.md), [3](docs/status-phase3.md), [4](docs/status-phase4.md), [5](docs/status-phase5.md)): how it came to be
+  [2](docs/status-phase2.md), [3](docs/status-phase3.md), [4](docs/status-phase4.md), [5](docs/status-phase5.md),
+  [6](docs/status-phase6.md)): how it came to be
 
 ## License
 
