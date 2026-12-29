@@ -81,6 +81,12 @@ def test_the_script_and_the_worker_jobs_start_on_any_python_from_3_9(setup):
     import ast
     for file in (ROOT / 'scripts' / 'setup.py', *(ROOT / 'src').rglob('*.py')):
         ast.parse(file.read_text(encoding='utf-8'), feature_version=(3, 9))
+    newer = {'write_text': 'newline', 'zip': 'strict', 'dataclass': 'slots', 'bisect_left': 'key', 'bisect_right': 'key'}
+    for name in ('board', 'layout', 'cleanup', 'recipes', 'stats', 'ampacity', 'mech', 'shapes', 'geometry', 'freerouting'):
+        for call in ast.walk(ast.parse((ROOT / 'src' / 'pcb_automation' / f'{name}.py').read_text(encoding='utf-8'))):
+            if isinstance(call, ast.Call):
+                called = getattr(call.func, 'attr', getattr(call.func, 'id', ''))
+                assert newer.get(called) not in [k.arg for k in call.keywords if k.arg], f'{name}.py, line {call.lineno}'
 
 
 @pytest.mark.skipif(os.name == 'nt' or not shutil.which('sh'), reason='pcba is the sh launcher; Windows has pcba.cmd')

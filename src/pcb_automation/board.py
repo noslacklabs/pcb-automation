@@ -485,7 +485,7 @@ class Board:
         self.b.BuildConnectivity()
         pcbnew.SaveBoard(str(self.path), self.b)
         if dru is not None:                       # first: the custom rules shape the fill
-            self.path.with_suffix('.kicad_dru').write_text(dru, encoding='utf-8', newline='\n')
+            self.path.with_suffix('.kicad_dru').write_bytes(dru.encode('utf-8'))
         if fill and len(self.b.Zones()):
             again = pcbnew.LoadBoard(str(self.path))
             pcbnew.ZONE_FILLER(again).Fill(again.Zones())
