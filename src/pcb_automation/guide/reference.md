@@ -146,6 +146,7 @@ finishes dense boards), `freerouting+copper` (Copper's router on what Freeroutin
 ## Look-ups
 
 ```
+pcba find usb_c receptacle 16p      KiCad's own symbols and footprints that have all of these words
 pcba check boards/<name>/board.py   everything the check stage finds, in under a second
 pcba part MCU_ST_STM32F0:STM32F042F6Px --footprint Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm
 pcba parts "100nF 0603"             also an MPN or a number: pcba parts C25804

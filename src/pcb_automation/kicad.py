@@ -4,10 +4,13 @@ Each `parse_*` function turns one kicad-cli report into plain data and needs no 
 tested everywhere. The functions that run kicad-cli are tested where KiCad is installed.
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -27,6 +30,70 @@ def run(*args, ok=(0,), env=None):
     if r.returncode not in ok:
         raise KiCadError(f'kicad-cli {" ".join(map(str, args[:3]))} failed ({r.returncode}):\n{r.stdout}\n{r.stderr}')
     return r
+
+
+_LIB = re.compile(r'\(lib\s*\(name\s+(?:"([^"]+)"|([^\s()]+))\)')
+
+
+def _config_home():
+    """KiCad's own settings folder of this user (it appends the version itself)."""
+    if os.environ.get('KICAD_CONFIG_HOME'):
+        return Path(os.environ['KICAD_CONFIG_HOME'])
+    if os.name == 'nt':
+        return Path(os.environ.get('APPDATA', Path.home())) / 'kicad'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Preferences' / 'kicad'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kicad'
+
+
+def config_dir():
+    """Where KiCad 10 keeps the user's library tables."""
+    return _config_home() / '10.0'
+
+
+def _slim(table, names):
+    """A library table with only the libraries in `names`."""
+    head, rows = table[:table.index('(lib ')] if '(lib ' in table else table, []
+    for m in _LIB.finditer(table):
+        if (m.group(1) or m.group(2)) in names:
+            end = table.find('\n', m.start())
+            rows.append('\t' + table[m.start():end if end > 0 else None].strip())
+    return head.rstrip() + '\n' + '\n'.join(rows) + '\n)\n' if '(lib ' in table else table
+
+
+@contextlib.contextmanager
+def only_libraries(symbols, footprints, folder):
+    """While this is open, KiCad's programs know only these libraries, by a settings folder of their own under `folder`.
+
+    kicad-cli loads every library of the user's tables on each ERC and DRC: 222 symbol and 155 footprint libraries, about
+    4 of the 5 seconds such a call takes. With the ones a board uses, the reports are the same. It also makes the verdict
+    independent of the settings of whoever runs it, and of whether KiCad was ever opened here. Where the tables cannot be
+    found, nothing changes.
+    """
+    tables = {}
+    for name, names in (('sym-lib-table', symbols), ('fp-lib-table', footprints)):
+        source = next((f for f in (config_dir() / name, config.kicad_share() / 'template' / name) if f.is_file()), None)
+        if source is None:
+            yield
+            return
+        tables[name] = _slim(source.read_text(encoding='utf-8'), set(names))
+    key = hashlib.sha256('\0'.join(tables.values()).encode('utf-8')).hexdigest()[:16]
+    home = Path(folder).resolve() / key
+    (home / '10.0').mkdir(parents=True, exist_ok=True)
+    for name, text in tables.items():
+        if not (home / '10.0' / name).is_file():
+            part = home / '10.0' / f'{name}.{os.getpid()}'
+            part.write_text(text, encoding='utf-8', newline='\n')
+            part.replace(home / '10.0' / name)              # two builds may do this at once
+    before = os.environ.get('KICAD_CONFIG_HOME')
+    os.environ['KICAD_CONFIG_HOME'] = str(home)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ['KICAD_CONFIG_HOME']
+        else:
+            os.environ['KICAD_CONFIG_HOME'] = before
 
 
 def version():

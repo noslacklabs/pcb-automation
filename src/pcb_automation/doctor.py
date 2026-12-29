@@ -8,7 +8,6 @@ says what it would be good for.
 """
 
 import importlib.metadata
-import os
 import re
 import sys
 import tempfile
@@ -71,9 +70,9 @@ def checks():
                 ("install KiCad's library packages (on Debian and Ubuntu: kicad-symbols, kicad-footprints)" if required else
                  "without KiCad's 3D models (the package kicad-packages3d, or the image kicad/kicad:10.0.4-full) every part needs a "
                  'stand-in body in the enclosure check'), required)
-        tables = [t for t in ('sym-lib-table', 'fp-lib-table') if not (_config_dir() / t).is_file()]
-        add('KiCad library tables', not tables, _config_dir() if not tables else f"no {' and no '.join(tables)} in {_config_dir()}",
-            'start KiCad once, or run ./pcba setup: without them KiCad warns about every part', False)
+        tables = [t for t in ('sym-lib-table', 'fp-lib-table') if not (kicad.config_dir() / t).is_file()]
+        add('KiCad library tables', not tables, kicad.config_dir() if not tables else f"no {' and no '.join(tables)} in {kicad.config_dir()}",
+            "start KiCad once, or run ./pcba setup: `pcba build` takes KiCad's own tables, but `pcba drc` then warns about every part", False)
     try:
         got = worker.call('pcb_automation.doctor:_pcbnew', timeout=120)
         add('KiCad in Python', got['version'].lstrip('(').startswith('10.'), f"pcbnew {got['version']} in {config.kicad_python()}",
@@ -108,19 +107,6 @@ def checks():
     except OSError as error:
         add('Output folder', False, f'{scratch}: {error.strerror or error}', 'run in a folder you may write to, or set PCBA_SCRATCH')
     return out
-
-
-def _config_dir():
-    """Where KiCad keeps the user's library tables."""
-    if os.environ.get('KICAD_CONFIG_HOME'):
-        base = Path(os.environ['KICAD_CONFIG_HOME'])
-    elif os.name == 'nt':
-        base = Path(os.environ.get('APPDATA', Path.home())) / 'kicad'
-    elif sys.platform == 'darwin':
-        base = Path.home() / 'Library' / 'Preferences' / 'kicad'
-    else:
-        base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kicad'
-    return base / '10.0'
 
 
 def report():

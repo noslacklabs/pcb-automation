@@ -1,7 +1,7 @@
 """`pcba`: from a board script to a checked board.
 
-`doctor` shows what this machine has and what is missing; `new` starts a board from a template that passes; `check` reads a
-board script in seconds; `build` runs it through every stage and stops at the first failed gate; `find`, `part` and `parts`
+`doctor` shows what this machine has and what is missing; `new` starts a board from a template that passes; `constraints` writes
+what the enclosure fixes on it; `check` reads a board script in seconds; `build` runs it through every stage and stops at the first failed gate; `find`, `part` and `parts`
 look up symbols, footprints, pins and the fab's parts; `render` takes pictures of a board; `guide` is the way from a request to
 a finished board; `parity` and `drc` are KiCad's verdict on a schematic and a board; `bench` compares the routers; `mcp`
 serves the same commands to an agent that has no shell.
@@ -79,6 +79,17 @@ def build(script, stages=None, engine=None, out=None, redraw=True, fab=None, as_
     print(pipeline.summary(report))
     print(f"report: {Path(report['project']) / pipeline.SUMMARY}")
     return 0 if report['ok'] else 1
+
+
+def constraints(script, as_json=False):
+    """Write the constraints file of a board from its enclosure script."""
+    from . import scope
+    file = scope.write_constraints(pipeline.Board(script))
+    if as_json:
+        _json({'ok': True, 'file': str(file)})
+    else:
+        print(file)
+    return 0
 
 
 def check(script, fab=None, as_json=False):
@@ -247,6 +258,8 @@ def _parser():
     p = command('check', 'what the engine and the fab make of a board script, in seconds, without building it')
     p.add_argument('script', help="the board's Python script")
     p.add_argument('--fab', help="the board house (default: the board's FAB)")
+    p = command('constraints', "write a board's constraints.json from its enclosure.py, after a number there changed")
+    p.add_argument('script', help="the board's Python script")
     p = command('find', "search KiCad's own symbols and footprints by words")
     p.add_argument('words', nargs='+', help='all of them have to match: usb_c receptacle 16p')
     p.add_argument('--limit', type=int, default=12, help='how many of each kind to show (default: 12)')
@@ -288,6 +301,7 @@ def main(argv=None):
         'new': lambda: new(a.name, a.folder, a.plain, a.title, as_json),
         'build': lambda: build(a.script, a.stage, a.engine, a.out, not a.no_redraw, a.fab, as_json),
         'check': lambda: check(a.script, a.fab, as_json),
+        'constraints': lambda: constraints(a.script, as_json),
         'find': lambda: find(' '.join(a.words), a.limit, as_json),
         'part': lambda: part(a.lib_id, a.footprint, as_json),
         'parts': lambda: parts_table(a.spec, as_json),

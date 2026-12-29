@@ -14,14 +14,14 @@ the screw holes, the receptacle, the SWD header and the three LEDs; `layout()` p
 lays the USB pair by hand before the router runs. enclosure.py also has the enclosure's solids,
 which the interference stage checks the board STEP against.
 
-    python -m pcb_automation build examples/usb_led/board.py     every stage, stopping at the first failed gate
+    pcba build examples/usb_led/board.py          every stage, stopping at the first failed gate
     python examples/usb_led/board.py              the same
     python examples/usb_led/board.py --schematic  the schematic stage only: ERC, parity, parts
     python examples/usb_led/board.py --engine freerouting    route with Freerouting instead of Copper's router
     python examples/usb_led/board.py --expected   rewrite examples/usb_led/expected_nets.json
 
 This file is also the template for a new board: the names the pipeline reads are listed in
-pcb_automation/pipeline.py, and the skill (.claude/skills/pcb-design/SKILL.md) walks through them.
+pcb_automation/pipeline.py, and `pcba guide` walks through them.
 """
 
 import json

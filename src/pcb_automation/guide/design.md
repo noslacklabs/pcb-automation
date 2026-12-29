@@ -1,8 +1,3 @@
----
-name: pcb-design
-description: Design a PCB in this repository, from a one-line request to a board KiCad passes, with gerbers, BOM, CPL and a board STEP checked against its enclosure. Use when asked to design, build, change or check a board here ("a USB-C board with an STM32 and LEDs", "add a part", "why does the build fail"), or to run `pcba build` / `pcba bench`.
----
-
 # Designing a board with pcb-automation
 
 A board here is a Python script, never a hand-edited KiCad file. The script declares every part and the
@@ -13,10 +8,14 @@ the heading of `report.md` is `PASS`, and not before (`PASS so far` means that s
 ## The command
 
 ```
-.venv/Scripts/python -m pcb_automation build boards/<name>/board.py
+pcba build boards/<name>/board.py
 ```
 
-(`.venv/bin/python` on Linux.) Stages, each with a gate, stopping at the first that fails:
+`pcba` stands for `./pcba` in the checkout (`.\pcba` in PowerShell, `pcba` in cmd). It runs in the environment `./pcba setup`
+made, or in the Docker image. Every command answers in JSON with `--json`, and its exit code is 0 for passed, 1 for a failed
+check, 2 for "could not run". Without a shell, the same commands are the tools of the MCP server (`docs/agents.md`).
+
+Stages, each with a gate, stopping at the first that fails:
 
 | Stage | What it does | Gate |
 |---|---|---|
@@ -31,8 +30,8 @@ The report: `<scratch>/<OUTPUT>/<design name>/report.md` (one screen) and `pipel
 The command prints the path. To rerun from a stage: `--stage layout --stage route --stage fab --stage interference`
 (each later stage starts from what the earlier ones left). `--engine freerouting` changes the router.
 
-First run `.venv/Scripts/python -m pcb_automation doctor`: it must find KiCad 10, Copper 1.1.0, KiCad's
-Python and a CAD Python. If something is missing, say so and stop; do not work around it.
+First run `pcba doctor`: its exit code has to be 0. If something is missing it says how to get it; tell the user and stop, do
+not work around it.
 
 ## From a request to a passing board
 
@@ -41,14 +40,16 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
    names `pcbway` or `oshpark`). Read `docs/supported-boards.md`: if the request needs something it refuses or does not
    check (impedance, heat), say so before designing. Pick a short name
    (lower case, underscores). Ask only about what you cannot choose sensibly yourself; say what you chose.
-2. **Copy the template**: `.claude/skills/pcb-design/template/` → `boards/<name>/` (`board.py`,
-   `enclosure.py`). Change `Design('<name>')` and the title.
-3. **Declare every part** in `design()` (see [reference.md](reference.md), "Intent"). For each part:
+2. **Start from the template**: `pcba new <name> --title "..."` writes `boards/<name>/` with `board.py`, `enclosure.py` and
+   `constraints.json`; it builds as it is. `--plain` gives a board without an enclosure: `board.py` alone, with its outline
+   and holes in `CONSTRAINTS`. Take that only when the user has no box in mind, and tell them that the fit is then not checked.
+3. **Declare every part** in `design()` (see the reference (`pcba guide reference`), "Intent"). For each part:
    - Read the maker's datasheet, and the reference design where there is one, before you use a circuit you remember. Pins, values
      and part numbers can all agree and the part can still be wrong: two of the three boards here had one
      (`docs/datasheets.md`). Look at what the part has to stand, not only at its value: ripple in a bulk capacitor behind a PWM,
      the ESR a crystal oscillator allows, voltage, power. Declare it with `d.volts` and `d.need`; note the document and its
      revision. If you cannot open a datasheet, say so to the user.
+   - `pcba find usb_c receptacle` looks for symbols and footprints in KiCad's own libraries; every word has to match.
    - `pcba part <Lib:Symbol> --footprint <Lib:Footprint>` prints the symbol's pin numbers and names from
      KiCad's own library and checks that every pin has a pad. Name pins by these numbers. A datasheet's
      pin-out is not enough: KiCad's symbol may number differently.
@@ -69,22 +70,22 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
    - `pcba part ... --footprint` also says when KiCad has no 3D model: that part needs a stand-in body in `model()`.
      It prints where every pad is, which you need for copper laid by hand.
 4. **Run the schematic stage alone** until it passes:
-   `... build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
+   `pcba build boards/<name>/board.py --stage schematic`. Fix the script, never the generated files.
 5. **The enclosure** (`enclosure.py`): set the board size, the holes, and fix the parts that sit in an
    opening, under a light pipe or against a wall (`fixed`, with a `check` pad so a wrong rotation is caught).
-   Run `python boards/<name>/enclosure.py` to rewrite `constraints.json`. The frame is Y up: in it a
+   Run `pcba constraints boards/<name>/board.py` to rewrite `constraints.json`; the check stage refuses one that is out of date. The frame is Y up: in it a
    vertical pin header at rotation 0 runs *down* from pin 1; at 90 it runs right, at 180 up, at 270 left.
    In `model()`, put in everything that must come in from outside: the plug with its moulding, the wires, the
    screwdriver, the jumper housings. The gate only sees overlaps, so an opening that is missing passes otherwise.
 6. **The layout** (`layout(board)`): place what the enclosure does not fix, near the pins each part serves
    (decoupling capacitors at their supply pins, pull-ups at their pins). Lay what must not be left to a
    router (a USB pair, amperes, a crystal) with `recipes`, then name those nets in `board.hand_laid`. Label what a
-   person has to connect: header pins, polarity, voltage (`board.text`). See reference.md, "Layout".
+   person has to connect: header pins, polarity, voltage (`board.text`). See the reference, "Layout".
 7. **Build everything.** Read `report.md`. Fix the first failed gate (table below) and rerun from that stage. Then
    look at the board: `pcba render <project>/<name>.kicad_pcb` writes a picture of each side. Labels over pads, a
    connector facing inwards or a part in the wrong place pass every gate and show there.
-8. **Finish** by quoting `report.md` to the user: every stage's gate and numbers, where the fab pack is, and
-   what was not verified. The report names it: parts without a number or with one that is not in the table, stand-in
+8. **Finish** by quoting `report.md` to the user: every stage's gate and numbers, where the fab pack is, what the script left
+   out of the checks, and what was not verified. The report names it: parts without a number or with one that is not in the table, stand-in
    bodies of typical size, KiCad's warnings, what is unproven, and the parts turned in the placement file (by a
    community table: the fab's preview decides).
 
@@ -99,7 +100,9 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 | parity differences | a pin number that is not the symbol's, two names for one net | `pcba part` again; one net name per net |
 | `nets with a single pin` | a misspelt net name | correct the name |
 | part number missing / mismatch | no number, or the number is another value or size | `pcba parts`; with no number to be had, its `MPN` and `consign` (step 3) |
-| check: `no 3D model for ..., and enclosure.py does not name` (a note) | the interference stage will fail on it | a stand-in body in `model()` (reference.md) |
+| check: `... is not what the enclosure script gives now` | a number in enclosure.py changed afterwards | `pcba constraints boards/<name>/board.py` |
+| check, layout or route: `a check may not be weakened` | a rule, a severity or an exclusion was changed | change the board, not the rule |
+| check: `no 3D model for ..., and enclosure.py does not name` (a note) | the interference stage will fail on it | a stand-in body in `model()` (the reference) |
 | schematic: `the part is rated ...` | a part below what `d.volts` or `d.need` asks for | another part; correct the need only if it was wrong |
 | route: `the copper carries ... A` | a path in `CURRENTS` has a narrow place or too few vias | wider hand-laid copper, a `copper_zone`, more vias where it changes layer |
 | DRC naming a rule `JLCPCB: ...` (or the other fab) | two holes, a hole and copper, or a pad ring closer than the fab makes | move the parts or the via |
@@ -115,10 +118,12 @@ Python and a CAD Python. If something is missing, say so and stop; do not work a
 | route: `tracks on the plane layers` | the nets it names had no way on the signal layers | more room, or a second engine |
 | fab: BOM lines without a number | a part neither stocked nor declared | see step 3 |
 | interference: overlap A <-> B | a part hits the enclosure or another part | move the part, or change the enclosure |
-| interference: no 3D body | KiCad has no model for the part | add a stand-in body in `model()` (reference.md) |
+| interference: no 3D body | KiCad has no model for the part | add a stand-in body in `model()` (the reference) |
 
-Never make a gate pass by weakening it: no `allowed` pair for a real collision, no `consign` to skip a
-missing number without saying so, no editing of generated KiCad files, no lower clearance than the fab's.
+Never make a gate pass by weakening it. The engine compares the rules KiCad judged by with the ones it wrote, and lists in the
+report everything a script leaves out of the checks (`Left out of the checks by the board's script`): read that list to the user.
+In particular: no `allowed` pair for a real collision, no `consign` to skip a
+missing number without saying so, no editing of generated KiCad files, no lower clearance than the fab's, no changed test.
 
 ## Rules of the repository
 
@@ -129,5 +134,5 @@ missing number without saying so, no editing of generated KiCad files, no lower 
 - The ic-tester board is read from another checkout: never write there.
 - Ask before adding a dependency that calls the network, creating a remote, or pushing.
 
-More: [reference.md](reference.md) (APIs), `examples/usb_led/` (a complete board: USB-C, LDO, MCU, LEDs),
+More: `pcba guide reference` (every call a board script can use), `pcba guide supported` (what the engine can do), `examples/usb_led/` (a complete board: USB-C, LDO, MCU, LEDs),
 `pcb_automation/pipeline.py` (every name a board script may define).

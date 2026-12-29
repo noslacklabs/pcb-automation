@@ -216,6 +216,45 @@ def _footprints(design, own, model):
                       f"{'it' if len(bare) == 1 else 'them'}: the interference stage needs a stand-in body"] if bare else []
 
 
+def _enclosure(board, file):
+    """The `constraints()` of the board's enclosure script, called; None when the script has none. `file` is the constraints file."""
+    from . import pipeline
+    target = board.target('model')
+    path = Path(target.rpartition(':')[0]) if target and target.rpartition(':')[0].endswith('.py') else file.parent / 'enclosure.py'
+    if not path.is_file() or not re.search(r'^def constraints\(', path.read_text(encoding='utf-8'), re.M):
+        return None
+    return pipeline.load(path).constraints()
+
+
+def write_constraints(board):
+    """`pcba constraints`: the constraints file, written from the enclosure script. Returns its path."""
+    from .pipeline import PipelineError, _get
+    name = _get(board.m, 'constraints')
+    if isinstance(name, dict):
+        raise PipelineError(f'{board.script.name} has its constraints in the script itself: there is no file to write')
+    file = board.script.parent / (name or 'constraints.json')
+    try:
+        found = _enclosure(board, file)
+        if found is None:
+            raise PipelineError(f'no enclosure script with a constraints() beside {board.script.name}')
+        text = mech.dumps(found)
+    except mech.MechError as error:
+        raise PipelineError(f'constraints(): {error}') from error
+    file.write_text(text, encoding='utf-8', newline='\n')
+    return file
+
+
+def _stale(board, file):
+    """A constraints file that is not what the enclosure script gives now: the board and the box would drift apart."""
+    try:
+        found = _enclosure(board, file)
+        if found is None or mech.validate(found) == mech.load(file):
+            return None
+    except Exception:                   # the script needs something that is not here, or says itself what is wrong later
+        return None
+    return f'CONSTRAINTS: {file.name} is not what the enclosure script gives now: run `pcba constraints {board.script}`'
+
+
 def _function(target):
     """What is wrong with a 'file.py:function' target, without running the file; None when it is there."""
     where, _, name = target.rpartition(':')
@@ -265,6 +304,8 @@ def check(board, stages=()):
             pass
         else:
             try:
+                stale = None if isinstance(c, dict) else _stale(board, board.script.parent / c)
+                problems += [stale] if stale else []
                 c = c if isinstance(c, dict) else mech.read(board.script.parent / c)
                 bad, more, outside = _constraints(c, design.parts)
                 problems, unproven, notes = problems + bad, unproven + more, notes + outside

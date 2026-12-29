@@ -124,3 +124,39 @@ def test_a_search_finds_what_its_words_say(capsys, spec, first, never):
 def test_a_number_the_table_does_not_hold_is_said_to_be_missing(capsys):
     assert cli.main(['parts', 'C999999999']) == 1
     assert "the bundled JLCPCB table has no part C999999999" in capsys.readouterr().out
+
+
+def test_symbols_and_footprints_are_found_by_all_of_the_words(tmp_path):
+    (tmp_path / 'Reg.kicad_sym').write_text("""(kicad_symbol_lib
+\t(symbol "AB12-3.3"
+\t\t(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
+\t\t)
+\t\t(property "Description" "600mA low dropout regulator, 3.3V"
+\t\t)
+\t\t(property "ki_keywords" "linear ldo"
+\t\t)
+\t)
+\t(symbol "AB12-5.0"
+\t\t(property "Description" "600mA low dropout regulator, 5V"
+\t\t)
+\t)
+)
+""", encoding='utf-8')
+    (tmp_path / 'Pkg.pretty').mkdir()
+    (tmp_path / 'Pkg.pretty' / 'SOT-23-5.kicad_mod').write_text('(footprint "SOT-23-5"\n\t(descr "SOT, 5 Pin")\n\t(tags "TO_SOT"))', encoding='utf-8')
+
+    def find(text):
+        return library.find(text, symbols=tmp_path, footprints=tmp_path)
+    assert find('ldo 3.3')['symbols'] == [{'id': 'Reg:AB12-3.3', 'description': '600mA low dropout regulator, 3.3V', 'footprint': 'Package_TO_SOT_SMD:SOT-23-5'}]
+    assert [s['id'] for s in find('dropout')['symbols']] == ['Reg:AB12-3.3', 'Reg:AB12-5.0']
+    assert find('5 pin')['footprints'] == [{'id': 'Pkg:SOT-23-5', 'description': 'SOT, 5 Pin TO_SOT'}]
+    assert find('ldo 99')['symbols'] == find('ldo 99')['footprints'] == []
+    with pytest.raises(library.LibraryError):
+        find('  ')
+
+
+@pytest.mark.kicad
+def test_kicads_own_parts_are_found(capsys):
+    assert cli.main(['find', 'usb_c', 'receptacle', '16p']) == 0
+    assert 'Connector:USB_C_Receptacle_USB2.0_16P' in capsys.readouterr().out
+    assert cli.main(['find', 'no-such-thing-xyz']) == 1

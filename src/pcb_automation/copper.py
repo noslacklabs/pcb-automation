@@ -36,7 +36,7 @@ def prepare(online=False):
     """Set Copper's environment for this process. Call before importing anything from copper_kicad."""
     found = installed_version()
     if found is None:
-        raise CopperError('Copper is not installed in this environment (README, "Setup")', code='NOT_INSTALLED')
+        raise CopperError('Copper is not installed in this environment (run ./pcba setup)', code='NOT_INSTALLED')
     if found != PINNED:
         raise CopperError(f'Copper {found} is installed; this adapter is written against {PINNED}', code='WRONG_VERSION')
     os.environ['COPPER_HOME'] = str(config.scratch_dir() / 'copper-home')

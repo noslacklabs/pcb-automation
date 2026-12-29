@@ -9,6 +9,7 @@ and anything can edit a file between two stages. So two things are looked after 
   for) is legitimate and is listed in the report, so that a person sees it.
 """
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -52,6 +53,11 @@ def problems(project, rules=None, dru=None):
         if not file.is_file() or file.read_text(encoding='utf-8').strip() != dru.strip():
             found.append('the custom rules file is not the one this engine wrote')
     return [f'{line}: a check may not be weakened; change the board' for line in found]
+
+
+def fingerprint(file):
+    """SHA-256 of a file, None when it is not there: whether the board that was judged is the one that is used."""
+    return hashlib.sha256(Path(file).read_bytes()).hexdigest() if Path(file).is_file() else None
 
 
 def rules_off(dru):
