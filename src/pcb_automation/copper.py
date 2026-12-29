@@ -47,6 +47,7 @@ def prepare(online=False):
     else:
         os.environ['COPPER_OFFLINE'] = '1'
     seed_probe_configs('.'.join(kicad.version().split('.')[:2]))
+    see_the_whole_app()
 
 
 def seed_probe_configs(series):
@@ -73,6 +74,21 @@ def seed_probe_configs(series):
 
     mkdtemp._pcba_seeded = True
     tempfile.mkdtemp = mkdtemp
+
+
+def see_the_whole_app():
+    """Work around Copper 1.1.0 on macOS: of a kicad-cli that is named to it, it takes the folder for KiCad's own, and on macOS that is
+    KiCad.app/Contents/MacOS. It then finds neither KiCad's libraries nor its Python. The app itself is two folders up."""
+    from copper_kicad.kicad import env
+    if getattr(env._mk, '_pcba_app', False):
+        return
+    plain = env._mk
+
+    def _mk(version, root, cli):
+        return plain(version, cli.parents[2] if cli.parent.name == 'MacOS' and root == cli.parent else root, cli)
+
+    _mk._pcba_app, _mk._pcba_plain = True, plain
+    env._mk = _mk
 
 
 def _raise(error):

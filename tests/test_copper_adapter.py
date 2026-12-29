@@ -43,3 +43,23 @@ def test_another_copper_version_is_refused(monkeypatch):
     with pytest.raises(copper.CopperError, match='1.2.0') as error:
         copper.prepare()
     assert error.value.code == 'WRONG_VERSION'
+
+
+@pytest.mark.copper
+def test_copper_sees_the_whole_app_on_macos(tmp_path, monkeypatch):
+    """Mutation: without the correction Copper finds no libraries and no Python in a KiCad.app whose kicad-cli it is given."""
+    from copper_kicad.kicad import env
+    app = tmp_path / 'KiCad.app'
+    cli, python = app / 'Contents' / 'MacOS' / 'kicad-cli', app / 'Contents/Frameworks/Python.framework/Versions/3.9/bin/python3'
+    for f in (cli, python, app / 'Contents' / 'SharedSupport' / 'symbols' / 'Device.kicad_sym'):
+        f.parent.mkdir(parents=True)
+        f.write_text('', encoding='utf-8')
+    monkeypatch.setattr(env, 'IS_MAC', True)
+    monkeypatch.setattr(env, 'IS_WIN', False)
+    monkeypatch.setenv('COPPER_KICAD_CLI', str(cli))
+    plain = getattr(env._mk, '_pcba_plain', env._mk)
+    monkeypatch.setattr(env, '_mk', plain)
+    assert env._candidates()[0].share is None and env._candidates()[0].python is None         # Copper by itself
+    copper.see_the_whole_app()
+    found = env._candidates()[0]
+    assert found.share == app / 'Contents' / 'SharedSupport' and found.python == python

@@ -26,7 +26,8 @@ been compared with the datasheets, so the board is not in this repository.
 - **Windows**: a bare `exit /b` inside brackets turned a failed check into exit code 0. The launcher now names the code, and the
   workflow builds a board that has to fail.
 - **macOS**: KiCad brings Python 3.9 there, older than the engine needs. Setup gives the engine a newer one, and KiCad's own does only
-  the jobs that need KiCad.
+  the jobs that need KiCad. Copper 1.1.0, told which `kicad-cli` to use, finds neither the libraries nor the Python of a KiCad.app; the
+  adapter corrects that (`copper.see_the_whole_app`). It is the third Copper defect found here, and has not been reported either.
 - **A KiCad nobody has opened yet** has no library tables. The engine uses KiCad's own; it no longer writes them into the user's settings,
   which KiCad would have taken for its first start.
 - A script changed twice within a second could run as it was before: Python's cache goes by size and whole seconds.
