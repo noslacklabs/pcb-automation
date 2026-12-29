@@ -108,20 +108,6 @@ def link(venv):
     (Path(where) / 'pcb_automation.pth').write_text(str(ROOT / 'src') + '\n', encoding='utf-8')
 
 
-def library_tables():
-    """KiCad writes its library tables on its first start. Where nobody opened it yet (a server, a container), every part would
-    get a warning about its library: copy the stock tables. Linux only; an existing table is never touched."""
-    if not sys.platform.startswith('linux'):
-        return
-    stock = Path('/usr/share/kicad/template')
-    home = Path(os.environ.get('KICAD_CONFIG_HOME') or Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kicad') / '10.0'
-    for name in ('sym-lib-table', 'fp-lib-table'):
-        if (stock / name).is_file() and not (home / name).exists():
-            home.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(str(stock / name), str(home / name))
-            print('  %s copied to %s' % (name, home))
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(prog='pcba setup', description=__doc__.split('\n')[0])
     p.add_argument('--python', help="KiCad's Python, when it is not found by itself")
@@ -141,7 +127,6 @@ def main(argv=None):
         if not args.no_cad:
             install(args.venv, uv, '--require-hashes', '-r', REQUIREMENTS / 'cad.txt')
         link(args.venv)
-        library_tables()
     except SetupError as error:
         print('\nSetup stopped: %s' % error, file=sys.stderr)
         return 1

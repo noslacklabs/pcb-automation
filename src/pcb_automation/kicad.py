@@ -53,12 +53,13 @@ def config_dir():
 
 
 def _slim(tables, names):
-    """One library table with only the libraries in `names`, each from the first of `tables` (their texts) that has it."""
+    """One library table with only the libraries in `names` (None: with all), each from the first of `tables` (their texts) that
+    has it."""
     head, rows = tables[0][:tables[0].index('(lib ')] if '(lib ' in tables[0] else tables[0].rstrip().removesuffix(')'), {}
     for table in tables:
         for m in _LIB.finditer(table):
             name = m.group(1) or m.group(2)
-            if name in names and name not in rows:
+            if (names is None or name in names) and name not in rows:
                 end = table.find('\n', m.start())
                 rows[name] = '\t' + table[m.start():end if end > 0 else None].strip()
     return head.rstrip() + '\n' + ''.join(row + '\n' for row in rows.values()) + ')\n'
@@ -80,7 +81,7 @@ def only_libraries(symbols, footprints, folder):
         if not sources:
             yield
             return
-        tables[name] = _slim([f.read_text(encoding='utf-8') for f in sources], set(names))
+        tables[name] = _slim([f.read_text(encoding='utf-8') for f in sources], names if names is None else set(names))
     key = hashlib.sha256('\0'.join(tables.values()).encode('utf-8')).hexdigest()[:16]
     home = Path(folder).resolve() / key
     (home / '10.0').mkdir(parents=True, exist_ok=True)
@@ -98,6 +99,15 @@ def only_libraries(symbols, footprints, folder):
             del os.environ['KICAD_CONFIG_HOME']
         else:
             os.environ['KICAD_CONFIG_HOME'] = before
+
+
+def stock_libraries(folder):
+    """All of KiCad's own libraries, where nobody has opened KiCad yet: it writes the user's tables on its first start, and without
+    them it warns about the library of every part. With tables, nothing changes. They are not written for the user: KiCad would
+    take that for its first start, and not offer to bring the settings over from an older version."""
+    if all((config_dir() / name).is_file() for name in ('sym-lib-table', 'fp-lib-table')):
+        return contextlib.nullcontext()
+    return only_libraries(None, None, folder)
 
 
 def version():

@@ -70,9 +70,8 @@ def checks():
                 ("install KiCad's library packages (on Debian and Ubuntu: kicad-symbols, kicad-footprints)" if required else
                  "without KiCad's 3D models (the package kicad-packages3d, or the image kicad/kicad:10.0.4-full) every part needs a "
                  'stand-in body in the enclosure check'), required)
-        tables = [t for t in ('sym-lib-table', 'fp-lib-table') if not (kicad.config_dir() / t).is_file()]
-        add('KiCad library tables', not tables, kicad.config_dir() if not tables else f"no {' and no '.join(tables)} in {kicad.config_dir()}",
-            "start KiCad once, or run ./pcba setup: `pcba build` takes KiCad's own tables, but `pcba drc` then warns about every part", False)
+        opened = all((kicad.config_dir() / t).is_file() for t in ('sym-lib-table', 'fp-lib-table'))
+        add('KiCad library tables', True, kicad.config_dir() if opened else "KiCad's own: it was never opened here")
     try:
         got = worker.call('pcb_automation.doctor:_pcbnew', timeout=120)
         add('KiCad in Python', got['version'].lstrip('(').startswith('10.'), f"pcbnew {got['version']} in {config.kicad_python()}",

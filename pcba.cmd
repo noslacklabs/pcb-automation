@@ -6,10 +6,10 @@ setlocal
 set "ROOT=%~dp0"
 if /i "%~1"=="setup" goto setup
 if defined PCBA_DOCKER goto docker
-if exist "%ROOT%.venv\Scripts\python.exe" (
-    "%ROOT%.venv\Scripts\python.exe" -m pcb_automation %*
-    exit /b
-)
+if not exist "%ROOT%.venv\Scripts\python.exe" goto docker
+"%ROOT%.venv\Scripts\python.exe" -m pcb_automation %*
+rem the exit code by name, and not inside brackets: a bare "exit /b" can turn a failed check into 0
+exit /b %ERRORLEVEL%
 :docker
 where docker >nul 2>nul
 if errorlevel 1 (
@@ -37,7 +37,7 @@ if errorlevel 1 (
 )
 rem the checkout is /work in the image: board scripts have to be inside it, and paths use / 
 docker run --rm -i --init --platform linux/amd64 -v "%ROOT%.:/work" -w /work -e PYTHONPATH=/work/src -e PYTHONDONTWRITEBYTECODE=1 %IMAGE% %*
-exit /b
+exit /b %ERRORLEVEL%
 
 :setup
 set "ARGS="
@@ -48,11 +48,13 @@ set ARGS=%ARGS% "%~1"
 shift
 goto more
 :start
+set "PYTHON="
 for %%P in ("%KICAD_BIN%\python.exe" "%ProgramFiles%\KiCad\10.0\bin\python.exe" "%LOCALAPPDATA%\Programs\KiCad\10.0\bin\python.exe") do (
-    if exist %%P (
-        %%P "%ROOT%scripts\setup.py"%ARGS%
-        exit /b
-    )
+    if not defined PYTHON if exist %%P set "PYTHON=%%~P"
 )
-echo KiCad 10 was not found. Install it from https://www.kicad.org/download/, or set KICAD_BIN to its bin folder.
-exit /b 2
+if not defined PYTHON (
+    echo KiCad 10 was not found. Install it from https://www.kicad.org/download/, or set KICAD_BIN to its bin folder.
+    exit /b 2
+)
+"%PYTHON%" "%ROOT%scripts\setup.py"%ARGS%
+exit /b %ERRORLEVEL%

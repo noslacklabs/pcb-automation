@@ -298,6 +298,10 @@ def main(argv=None):
     a = _parser().parse_args(argv)
     sys.dont_write_bytecode = True                        # board folders hold what the person put there, nothing else
     as_json = getattr(a, 'as_json', False)
+    def at_hand(command, *args):
+        with kicad.stock_libraries(config.scratch_dir() / 'kicad-config'):
+            return command(*args)
+
     run = {
         'doctor': lambda: doctor(as_json),
         'new': lambda: new(a.name, a.folder, a.plain, a.title, as_json),
@@ -309,8 +313,8 @@ def main(argv=None):
         'parts': lambda: parts_table(a.spec, as_json),
         'guide': lambda: guide(a.topic),
         'bench': lambda: bench(a.scripts, a.engines.split(','), a.out, a.reuse_layout),
-        'parity': lambda: check_parity(a.schematic, a.expected, a.mutation, as_json),
-        'drc': lambda: check_drc(a.board, not a.no_parity, as_json),
+        'parity': lambda: at_hand(check_parity, a.schematic, a.expected, a.mutation, as_json),
+        'drc': lambda: at_hand(check_drc, a.board, not a.no_parity, as_json),
         'render': lambda: render(a.board, a.out, as_json),
         'mcp': lambda: _mcp(a.boards),
     }[a.command]

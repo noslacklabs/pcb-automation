@@ -107,3 +107,19 @@ jobs:
         run: ${{ matrix.pcba }} build boards/lamp/board.py
       - name: and so does the example
         run: ${{ matrix.pcba }} build examples/usb_led/board.py
+      - name: a board on its own, DRC with a KiCad that nobody opened
+        run: ${{ matrix.pcba }} drc .scratch/boards/lamp/lamp.kicad_pcb
+      - name: a wrong part number does not pass (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          (Get-Content boards\lamp\board.py -Raw) -replace 'C21190', 'C25804' | Set-Content boards\lamp\board.py
+          .\pcba build boards\lamp\board.py
+          if ($LASTEXITCODE -ne 1) { throw "exit code $LASTEXITCODE" }
+          exit 0
+      - name: a wrong part number does not pass
+        if: runner.os != 'Windows'
+        run: |
+          sed -i.was s/C21190/C25804/ boards/lamp/board.py
+          code=0; ./pcba build boards/lamp/board.py || code=$?
+          test $code = 1

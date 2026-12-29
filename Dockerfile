@@ -18,6 +18,7 @@ COPY requirements /opt/pcb-automation/requirements
 ENV HOME=/home/kicad UV_LINK_MODE=copy
 RUN python3 /opt/pcb-automation/scripts/setup.py --venv /opt/pcba-env --no-doctor \
  && rm -rf /home/kicad/.cache \
+ && mkdir -p /home/kicad/.config/kicad/10.0 && cp /usr/share/kicad/template/*-lib-table /home/kicad/.config/kicad/10.0/ \
  && printf '#!/bin/sh\nexec /opt/pcba-env/bin/python -m pcb_automation "$@"\n' > /usr/local/bin/pcba && chmod 755 /usr/local/bin/pcba \
  && mkdir -p /work && chmod -R a+rwX /home/kicad /work
 
