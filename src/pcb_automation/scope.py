@@ -5,7 +5,7 @@
 docs/supported-boards.md is the scope in words; this module applies it. Three outcomes:
 
 - `problems`: a mistake in the script (an unknown key, a net or part that does not exist), a feature the engine
-  does not have (cut-outs in the outline), or a size the fab does not make. The gate fails and the build stops.
+  does not have (blind vias), or a size the fab does not make. The gate fails and the build stops.
 - `unproven`: the engine may do it, but no board has shown it. The build goes on, and the report lists it.
 - `notes`: what is probably a slip but may be meant.
 
@@ -19,7 +19,7 @@ import inspect
 import re
 from pathlib import Path
 
-from . import ampacity, config, fabs, geometry, guard, kicad, mech
+from . import ampacity, config, fabs, geometry, guard, kicad, mech, shapes
 
 # the names a board script may define (pipeline.py), each also as a function in lower case
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
@@ -30,9 +30,9 @@ PADS = ('thermal', 'solid_smd', 'solid')
 MAX_LAYERS = 6                  # keep-outs and plane handling know four inner layers
 PROVEN_LAYERS = (2, 4)
 PROVEN_PITCH = 0.4              # mm; the finest lead pitch a finished board has had
-REFUSED = {'cut-outs in the outline': ('cutout', 'cutouts', 'cut_outs', 'slots', 'inner', 'openings'),
-           'arcs in the outline': ('arc', 'arcs', 'radius', 'fillet', 'corner_radius'),
-           'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
+REFUSED = {'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
+MEANT = {'cutouts': ('slots', 'slot', 'inner', 'openings', 'windows'),
+         'outline': ('arc', 'arcs', 'radius', 'fillet', 'corner_radius')}      # round corners are a part of the outline
 _GROUND = re.compile(r'(^|[^A-Z])[A-Z]?(GND|VSS)([^A-Z]|$)')
 _PITCH = re.compile(r'_P(\d+(?:\.\d+)?)mm')
 _BALLS = re.compile(r'(BGA|CSP)', re.I)
@@ -48,7 +48,7 @@ def _unknown(given, known, where):
         if feature:
             out.append(f'{where}: {feature} are not supported ({key!r}); see docs/supported-boards.md')
             continue
-        near = difflib.get_close_matches(str(key), known, 1, 0.6)
+        near = difflib.get_close_matches(str(key), known, 1, 0.6) or [k for k, words in MEANT.items() if k in known and str(key).lower() in words]
         out.append(f'{where}: unknown key {key!r}' + (f', did you mean {near[0]!r}?' if near else f'; known: {", ".join(known)}'))
     return out
 
@@ -136,42 +136,53 @@ def _route(route, nets, copper):
     return problems
 
 
-def _crossing(poly):
-    """True when two edges of a closed polygon that are not neighbours cross."""
-    def turn(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+def _cutouts(c, poly, parts, fab):
+    """(problems, notes) of the cut-outs: on the board, apart from each other, and as a milling cutter can make them."""
+    problems, notes = [], []
+    cuts = [shapes.normal(s) for s in c['cutouts']]
+    polys = [shapes.polygon(s) for s in cuts]
+    least, room = fab['limits'].get('cutout_width'), fab['limits'].get('copper_edge', 0.0)
+    for i, (s, p) in enumerate(zip(cuts, polys)):
+        where = f'CONSTRAINTS: cutouts[{i}]'
+        if shapes.crossing(p):
+            problems.append(f'{where} crosses itself')
+        if not all(geometry.point_in_polygon(x, y, poly) for x, y in p) or shapes.gap(p, poly) < 1e-6:
+            problems.append(f'{where} is not inside the outline: make a notch part of the outline')
+        if least and shapes.narrowest(s) < least - fabs.EPS:
+            problems.append(f"{where} is {shapes.narrowest(s):g} mm wide, {fab['label']} makes {least:g} mm or more")
+        square = shapes.square_corners(s)
+        if square:
+            problems.append(f'{where} has square corners, at ' + ', '.join(f'({x:g}, {y:g})' for x, y in square[:4])
+                            + f": a milling cutter leaves them round. Give it a radius, {(least or 1.0) / 2:g} mm or more")
+        problems += [f'{where} meets cutouts[{j}]' for j in range(i) if shapes.gap(p, polys[j]) < room
+                     or geometry.point_in_polygon(*p[0], polys[j]) or geometry.point_in_polygon(*polys[j][0], p)]
+        problems += [f"{where} takes away the place of hole {h['ref']}" for h in c['holes'] if geometry.point_in_polygon(*h['at'], p)]
+        notes += [f"{where} lies under {f['ref']}" for f in c['fixed'] if geometry.point_in_polygon(*f['at'], p)]
+    return problems, notes
 
-    edges = list(zip(poly, poly[1:] + poly[:1]))
-    for i, (a, b) in enumerate(edges):
-        for j, (c, d) in enumerate(edges[i + 2:], i + 2):
-            if (i, j) != (0, len(edges) - 1) and turn(a, b, c) * turn(a, b, d) < 0 and turn(c, d, a) * turn(c, d, b) < 0:
-                return True
-    return False
 
-
-def _constraints(c, parts):
+def _constraints(c, parts, fab):
     problems, unproven = [], []
     if isinstance(c, dict):
-        problems += _unknown(c, ('units', 'frame', 'outline', 'thickness', 'holes', 'fixed', 'keepouts', 'source'), 'CONSTRAINTS')
+        problems += _unknown(c, mech.KEYS, 'CONSTRAINTS')
         if problems:
             return problems, unproven, []
     try:
         c = mech.validate(c)
     except mech.MechError as error:
         return [f'CONSTRAINTS: {error}'], unproven, []
-    if _crossing(c['outline']):
+    poly = shapes.polygon(shapes.normal(c['outline']))
+    if shapes.crossing(poly):
         problems.append('CONSTRAINTS: the outline crosses itself')
     problems += [f"CONSTRAINTS: {f['ref']} is fixed and is no part of the design" for f in c['fixed'] if f['ref'] not in parts]
     problems += [f"CONSTRAINTS: hole {h['ref']} at ({h['at'][0]:g}, {h['at'][1]:g}) is outside the outline" for h in c['holes']
-                 if not geometry.point_in_polygon(*h['at'], c['outline'])]
+                 if not geometry.point_in_polygon(*h['at'], poly)]
     problems += [f"CONSTRAINTS: hole {h['ref']} is no part of the design and names no footprint" for h in c['holes']
                  if h['ref'] not in parts and not h['footprint']]
-    edges = [(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(c['outline'], c['outline'][1:] + c['outline'][:1])]
-    if any(min(dx, dy) > 1e-6 and abs(dx - dy) > 1e-6 for dx, dy in edges):
-        unproven.append('an outline with edges at other angles than 45 and 90 degrees')
     notes = [f"CONSTRAINTS: {f['ref']} is fixed at ({f['at'][0]:g}, {f['at'][1]:g}), outside the outline" for f in c['fixed']
-             if not geometry.point_in_polygon(*f['at'], c['outline'])]
-    return problems, unproven, notes
+             if not geometry.point_in_polygon(*f['at'], poly)]
+    bad, more = _cutouts(c, poly, parts, fab)
+    return problems + bad, unproven, notes + more
 
 
 def _parts(design):
@@ -307,7 +318,7 @@ def check(board, stages=()):
                 stale = None if isinstance(c, dict) else _stale(board, board.script.parent / c)
                 problems += [stale] if stale else []
                 c = c if isinstance(c, dict) else mech.read(board.script.parent / c)
-                bad, more, outside = _constraints(c, design.parts)
+                bad, more, outside = _constraints(c, design.parts, board.fab)
                 problems, unproven, notes = problems + bad, unproven + more, notes + outside
             except (OSError, ValueError) as error:
                 problems.append(f'CONSTRAINTS: {error}')

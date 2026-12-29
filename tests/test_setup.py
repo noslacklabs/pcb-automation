@@ -84,6 +84,18 @@ def test_the_launcher_says_what_to_do_when_there_is_neither_an_environment_nor_d
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='cmd is on Windows only')
-def test_the_windows_launcher_uses_the_environment_beside_it():
-    r = subprocess.run(['cmd', '/c', str(ROOT / 'pcba.cmd'), 'help'], capture_output=True, text=True, env={**os.environ, 'PATH': os.environ['SystemRoot'] + r'\System32'})
-    assert r.returncode == 2 and 'pcba setup' in r.stdout
+def test_the_windows_launcher(tmp_path):
+    shutil.copy(ROOT / 'pcba.cmd', tmp_path / 'pcba.cmd')
+    shutil.copytree(ROOT / 'scripts', tmp_path / 'scripts')
+
+    def run(*args, **env):
+        return subprocess.run(['cmd', '/c', str(tmp_path / 'pcba.cmd'), *args], capture_output=True, text=True,
+                              env={**os.environ, 'PATH': os.environ['SystemRoot'] + r'\System32', **env})
+    r = run('doctor')
+    assert r.returncode == 2 and 'pcba setup' in r.stdout and 'Docker Desktop' in r.stdout
+    r = run('setup', '--venv', str(tmp_path / 'a b'), KICAD_BIN=str(Path(sys.base_prefix)))           # a python.exe, and no KiCad
+    assert r.returncode == 1 and 'has no pcbnew' in r.stderr, r.stdout + r.stderr
+    subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(tmp_path / '.venv')], check=True)
+    r = run('new', 'lamp', '--in', str(tmp_path / 'my boards'), '--title', 'A lamp', PYTHONPATH=str(ROOT / 'src'))
+    assert r.returncode == 0 and (tmp_path / 'my boards' / 'lamp' / 'board.py').is_file(), r.stdout + r.stderr
+    assert run('check', 'nowhere.py', PYTHONPATH=str(ROOT / 'src')).returncode == 2

@@ -31,12 +31,23 @@ return d.validate()
 
 ```python
 {'units': 'mm', 'frame': {'origin': [100, 100], 'y': 'up'}, 'thickness': 1.6,
- 'outline': [[x, y], ...],                                   # the board edge, in the enclosure frame
+ 'outline': [[x, y], ...],                                   # the board edge, in the enclosure frame; round corners: below
+ 'cutouts': [{'slot': [[x0, y0], [x1, y1]], 'width': 3}],    # openings in the board, optional
  'holes': [{'ref': 'H1', 'at': [x, y], 'footprint': 'MountingHole:MountingHole_2.2mm_M2'}],
  'fixed': [{'ref': 'J1', 'at': [x, y], 'rot': 0, 'anchor': 'origin',          # origin | center | ll | pad:N
             'check': [{'pad': 'A6', 'at': [x, y]}]}],                         # where a pad must land
  'keepouts': [{'name': '...', 'rect': [x0, y0, x1, y1], 'no': ['footprints'], 'layers': ['F.Cu']}]}
 ```
+
+A shape, for `outline` and for each of `cutouts`, is one of these:
+
+- `[[x, y], ...]`, a polygon; `[x, y, 3]` rounds that corner with 3 mm, `{'points': [...], 'radius': 3}` rounds them all;
+- `{'rect': [x0, y0, x1, y1], 'radius': 3}`, `{'circle': [x, y], 'diameter': 30}`, `{'slot': [[x0, y0], [x1, y1]], 'width': 3}`
+  (from the centre of one round end to the centre of the other).
+
+A cut-out needs round corners (0.5 mm is usual) and the width the fab mills: 1 mm at JLCPCB. It lies inside the outline; a notch at
+the edge belongs to the outline. The routers, `place_near`, the pours and the finish go round it, and the fab stage proves that the
+board has exactly these. In `model()` the opening is in the board body by itself.
 
 `frame.origin` is where the enclosure's corner sits on the KiCad page; it becomes the drill origin, so
 every fab file and the STEP are in the enclosure's frame. A fixed part is locked: `layout()` cannot move it.

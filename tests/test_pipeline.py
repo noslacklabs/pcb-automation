@@ -208,3 +208,18 @@ def test_a_board_without_a_cad_model_is_not_checked_and_says_so(script, tmp_path
     result = pipeline._interference(b, {})
     assert result['ok'] and not result['checked'] and 'no MODEL' in result['reason']
     assert 'not checked' in pipeline._line('interference', result)
+
+
+def test_a_script_changed_within_a_second_is_read_as_it_is(tmp_path):
+    """Mutation: Python's cached copy would still count as fresh, with the same size and the same second."""
+    import os
+    import subprocess
+    import sys
+    file = tmp_path / 'board.py'
+    seen = []
+    for word in ('one', 'two'):
+        file.write_text(f'WORD = {word!r}\ndef design():\n    pass\n', encoding='utf-8')
+        os.utime(file, (1_700_000_000, 1_700_000_000))
+        seen.append(subprocess.run([sys.executable, '-c', 'import sys; from pcb_automation import pipeline; print(pipeline.load(sys.argv[1]).WORD)', str(file)],
+                                   capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': ''}).stdout.strip())
+    assert seen == ['one', 'two']

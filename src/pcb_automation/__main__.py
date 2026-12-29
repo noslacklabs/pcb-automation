@@ -295,6 +295,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")      # a Windows console cannot show every character
     a = _parser().parse_args(argv)
+    sys.dont_write_bytecode = True                        # board folders hold what the person put there, nothing else
     as_json = getattr(a, 'as_json', False)
     run = {
         'doctor': lambda: doctor(as_json),

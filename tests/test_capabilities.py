@@ -43,6 +43,42 @@ def test_two_planes_on_four_layers(tmp_path):
     assert stages['route']['drc']['errors'] == 0 and stages['fab']['ok']
 
 
+def test_rounded_and_sloped_edges_and_cut_outs(tmp_path):
+    stages, out = build('shaped', tmp_path)
+    assert stages['check']['unproven'] == [] and stages['layout']['mech']['cutouts'] == 3
+    edge = (out / 'fab' / 'gerbers' / 'shaped-Edge_Cuts.gm1').read_text(encoding='utf-8')
+    assert 'G02*' in edge or 'G03*' in edge                 # arcs reach the fab as arcs
+
+
+def test_a_round_board(tmp_path):
+    stages, _ = build('round', tmp_path)
+    assert stages['fab']['outline_expected'] == [-15, -15, 15, 15]
+
+
+FAULTS = [
+    # a cut-out is lost on the way: KiCad has nothing against the board, the box would
+    ("for s in [s for s in board.b.GetDrawings() if s.GetShape() == __import__('pcbnew').SHAPE_T_CIRCLE]: board.b.Remove(s)",
+     'fab', 'the constraints ask for a cut-out that the board has not, around (33.00, 20.00)'),
+    # one that nobody asked for
+    ("board.cutout({'circle': [35, 8], 'diameter': 2})", 'fab', 'the board has a cut-out that the constraints do not ask for, around (35.00, 8.00)'),
+    # a track by hand across the long slot
+    ("__import__('pcb_automation.recipes', fromlist=['x']).lay(board, 'IN1', [board.pad_xy('J1', 3), (16, board.pad_xy('J1', 3)[1])])",
+     'layout', 'copper_edge_clearance'),
+    # a part over the square one
+    ("board.put('C1', 20, 13)", 'layout', 'copper_edge_clearance'),
+]
+
+
+@pytest.mark.parametrize('line, stage, says', FAULTS)
+def test_a_fault_at_a_cut_out_is_caught(tmp_path, line, stage, says):
+    """Mutation: the shaped board with one more line in its layout."""
+    script = tmp_path / 'shaped.py'
+    text = (BOARDS / 'shaped.py').read_text(encoding='utf-8').replace('Path(__file__).resolve().parent', repr(str(BOARDS)))
+    script.write_text(text + f'    {line}\n', encoding='utf-8')
+    result = pipeline.run(script, out=tmp_path / 'out', redraw=False)
+    assert result['stopped_at'] == stage and says in pipeline.summary(result), pipeline.summary(result)
+
+
 # ---------------------------------------------------------------------------------- the same board for other fabs
 def test_the_same_board_for_pcbway(tmp_path):
     stages, out = build('two_side', tmp_path, 'pcbway')

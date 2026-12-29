@@ -13,6 +13,7 @@ The worker never writes Python bytecode, so loading a script from another checko
 """
 
 import importlib
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -32,6 +33,27 @@ class WorkerError(RuntimeError):
     pass
 
 
+class _Fresh(importlib.machinery.SourceFileLoader):
+    """Loads a script from its text, always. Python's own cache goes by size and whole seconds: a script changed twice within a
+    second, one letter for another, would run as it was before."""
+
+    def get_code(self, name):
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
+def load_file(key, path):
+    """The module of a script file, loaded as `key`. What goes wrong in the script is raised as it is."""
+    spec = importlib.util.spec_from_file_location(key, path, loader=_Fresh(key, str(path)))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[key] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[key]
+        raise
+    return module
+
+
 def resolve(target):
     """The function a target string names."""
     where, _, name = target.rpartition(':')
@@ -42,10 +64,7 @@ def resolve(target):
         key = f'_pcba_script_{abs(hash(str(path)))}'
         module = sys.modules.get(key)
         if module is None:
-            spec = importlib.util.spec_from_file_location(key, path)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[key] = module
-            spec.loader.exec_module(module)
+            module = load_file(key, path)
     else:
         module = importlib.import_module(where)
     return getattr(module, name)

@@ -23,6 +23,11 @@ if errorlevel 1 (
     echo Docker is installed, but it does not answer: start Docker Desktop and run this command again.
     exit /b 2
 )
+docker info --format "{{.OSType}}" | findstr /i linux >nul
+if errorlevel 1 (
+    echo Docker runs Windows containers here: switch Docker Desktop to Linux containers and run this command again.
+    exit /b 2
+)
 set "IMAGE=pcb-automation:windows"
 docker build --quiet --platform linux/amd64 -t %IMAGE% "%ROOT%." >nul
 if errorlevel 1 (

@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def only_libraries(symbols, footprints, folder):
     (home / '10.0').mkdir(parents=True, exist_ok=True)
     for name, text in tables.items():
         if not (home / '10.0' / name).is_file():
-            part = home / '10.0' / f'{name}.{os.getpid()}'
+            part = home / '10.0' / f'{name}.{uuid.uuid4().hex}'          # process numbers repeat between containers
             part.write_text(text, encoding='utf-8', newline='\n')
             part.replace(home / '10.0' / name)              # two builds may do this at once
     before = os.environ.get('KICAD_CONFIG_HOME')

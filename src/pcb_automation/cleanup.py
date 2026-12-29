@@ -34,7 +34,7 @@ def _point(x, y):
 
 
 class KeepOuts:
-    """Where the board forbids tracks or vias: its keep-out areas, and those KiCad's own footprints bring along."""
+    """Where the board forbids tracks or vias: its keep-out areas, those KiCad's own footprints bring along, and its edge."""
 
     def __init__(self, b):
         self.b, self.tracks, self.vias = b, {layer: [] for layer in copper_layers(b)}, []
@@ -47,16 +47,38 @@ class KeepOuts:
                     self.tracks[layer].append(z)
             if z.GetDoNotAllowVias() and layers:
                 self.vias.append(z)
+        self.gap = pcbnew.ToMM(b.GetDesignSettings().m_CopperEdgeClearance)
+        self.edges = []                     # the board's edge and its cut-outs, as straight pieces in page mm
+        outline = pcbnew.SHAPE_POLY_SET()
+        b.GetBoardPolygonOutlines(outline, False)
+        for i in range(outline.OutlineCount()):
+            for line in (outline.Outline(i), *(outline.Hole(i, k) for k in range(outline.HoleCount(i)))):
+                points = [xy_mm(line.CPoint(k)) for k in range(line.PointCount())]
+                self.edges += list(zip(points, points[1:] + points[:1]))
+
+    def _off_edge(self, a, c, need):
+        x0, x1, y0, y1 = min(a[0], c[0]) - need, max(a[0], c[0]) + need, min(a[1], c[1]) - need, max(a[1], c[1]) + need
+        return not any(min(p[0], q[0]) < x1 and max(p[0], q[0]) > x0 and min(p[1], q[1]) < y1 and max(p[1], q[1]) > y0
+                       and geometry.seg_seg_dist(a, c, p, q) < need for p, q in self.edges)
 
     def track_fits(self, layer, a, c, half):
+        if not self._off_edge(a, c, half + self.gap):
+            return False
         s = pcbnew.SEG(_point(*a), _point(*c))
         return not any(z.Outline().Collide(s, MM(half)) for z in self.tracks[layer])
 
     def via_fits(self, v, diameter):
-        return not any(z.Outline().Collide(_point(*v), MM(diameter / 2)) for z in self.vias)
+        return self._off_edge(v, v, diameter / 2 + self.gap) and not any(z.Outline().Collide(_point(*v), MM(diameter / 2)) for z in self.vias)
 
     def boxes(self, layer):
-        return [box_mm(z) for z in self.tracks[layer]]
+        """What a search on a grid has to go round: the keep-outs' boxes, and the board's edge in short pieces."""
+        out = [box_mm(z) for z in self.tracks[layer]]
+        for (ax, ay), (bx, by) in self.edges:
+            n = max(1, math.ceil(max(abs(bx - ax), abs(by - ay)) / 0.5)) if ax != bx and ay != by else 1
+            pts = [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n + 1)]
+            out += [(min(p[0], q[0]) - self.gap, min(p[1], q[1]) - self.gap, max(p[0], q[0]) + self.gap, max(p[1], q[1]) + self.gap)
+                    for p, q in zip(pts, pts[1:])]
+        return out
 
 
 def _off_pads(pads, v, diameter):
@@ -508,12 +530,11 @@ def silk_refs(b, size=0.8, thickness=0.15, gap=0.15, skip=('H', 'TP')):
     def hit(r, boxes):
         return any(r[0] < o[2] and r[2] > o[0] and r[1] < o[3] and r[3] > o[1] for o in boxes)
 
-    outline = pcbnew.SHAPE_POLY_SET()
-    b.GetBoardPolygonOutlines(outline, False)
-    edge = outline.Outline(0)
+    edge = pcbnew.SHAPE_POLY_SET()
+    b.GetBoardPolygonOutlines(edge, False)
 
     def inside(r, m=0.5):
-        return all(edge.PointInside(_point(x, y)) for x in (r[0] - m, r[2] + m) for y in (r[1] - m, r[3] + m))
+        return all(edge.Contains(_point(x, y)) for x in (r[0] - m, r[2] + m) for y in (r[1] - m, r[3] + m))
 
     moved, kept = 0, 0
     for copper_layer, silk, fab, courtyard in ((pcbnew.F_Cu, pcbnew.F_SilkS, pcbnew.F_Fab, pcbnew.F_CrtYd),

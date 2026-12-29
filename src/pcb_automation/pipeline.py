@@ -35,7 +35,6 @@ Without MODEL the interference stage is reported as not checked, and the build d
 """
 
 import contextlib
-import importlib.util
 import json
 import re
 import sys
@@ -43,7 +42,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, config, fabs, guard
+from . import __version__, config, fabs, guard, worker
 
 STAGES = ('check', 'schematic', 'layout', 'route', 'fab', 'interference')
 REPORT, SUMMARY = 'pipeline.json', 'report.md'
@@ -61,17 +60,12 @@ def load(script):
     key = f'_pcba_board_{path.stem}_{abs(hash(str(path)))}'
     if key in sys.modules:
         return sys.modules[key]
-    spec = importlib.util.spec_from_file_location(key, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[key] = module
     try:
-        spec.loader.exec_module(module)
+        return worker.load_file(key, path)
     except Exception as error:
-        del sys.modules[key]
         lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == str(path)]
         line = getattr(error, 'lineno', None) or (lines[-1] if lines else None)
         raise PipelineError(f'{path.name} does not load: {type(error).__name__}: {error}' + (f' (line {line})' if line else '')) from error
-    return module
 
 
 def _get(module, name, default=None):
@@ -159,6 +153,12 @@ class Board:
         c = self.constraints()
         return mech.outline_points(c if isinstance(c, dict) else mech.load(c))
 
+    def cutouts(self):
+        """The points of every cut-out in the same frame (mech.cutout_points)."""
+        from . import mech
+        c = self.constraints()
+        return mech.cutout_points(c if isinstance(c, dict) else mech.load(c))
+
     def target(self, name):
         """'file.py:function' with the file relative to the script's folder, or a function of the script."""
         value = _get(self.m, name)
@@ -224,7 +224,6 @@ def _route(b, done, engine=None, **_):
         report['problems'], report['ok'] = [*report.get('problems', []), *weaker], False
     currents = _get(b.m, 'currents')
     if currents and report['ok']:
-        from . import worker
         report['currents'] = worker.call('pcb_automation.ampacity:measure', pcb=str(b.pcb), currents=currents,
                                          log=report.get('log'), timeout=900)
         report['ok'] = report['currents']['ok']
@@ -238,7 +237,7 @@ def _fab(b, done, **_):
     if judged and judged != guard.fingerprint(b.pcb):
         raise PipelineError(f'{b.pcb.name} is not the board the route stage judged: it was changed afterwards. Put the change into '
                             f'{b.script.name} and build from the layout stage')
-    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), corners=b.corners(), house=b.fab)
+    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), corners=b.corners(), cutouts=b.cutouts(), house=b.fab)
 
 
 def _interference(b, done, **_):

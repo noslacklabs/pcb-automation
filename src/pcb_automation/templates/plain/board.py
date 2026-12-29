@@ -42,7 +42,7 @@ FAB_REFS = ['Resistor_SMD:*', 'Capacitor_SMD:*']    # small parts: reference on 
 # what is fixed before anything is placed: the board's edge and its screw holes (M2)
 CONSTRAINTS = {
     'units': 'mm', 'frame': {'origin': [100, 100], 'y': 'up'}, 'thickness': 1.6,
-    'outline': [[0, 0], [W, 0], [W, H], [0, H]],
+    'outline': {'rect': [0, 0, W, H], 'radius': 2},     # rounded corners; `cutouts` would add slots and windows
     'holes': [{'ref': f'H{i}', 'at': at, 'footprint': 'MountingHole:MountingHole_2.2mm_M2', 'value': 'M2'}
               for i, at in enumerate(([3, 3], [W - 3, H - 3]), start=1)],
 }

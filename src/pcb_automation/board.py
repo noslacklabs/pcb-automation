@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pcbnew
 
-from . import geometry, kicad
+from . import geometry, kicad, shapes
 
 MM = pcbnew.FromMM
 RULE_KEYS = {'min_track': 'm_TrackMinWidth', 'min_clearance': 'm_MinClearance', 'min_via': 'm_ViasMinSize',
@@ -75,7 +75,8 @@ class Board:
         self.occ = {}               # ref -> courtyard rectangle of a placed part, on the sides `sides(ref)` names
         self.blocked = []           # rectangles the packer keeps out of
         self.fixed = {}             # ref -> (x, y, rot) of a part the mechanics fix
-        self.poly = []              # the outline polygon
+        self.poly = []              # the outline as a polygon, arcs as short chords
+        self.cutouts = []           # the cut-outs, likewise
         self.problems = []
 
     # ------------------------------------------------------------------ creation
@@ -193,16 +194,32 @@ class Board:
         return find_net(self.b, name)
 
     # ------------------------------------------------------------------ outline and holes
-    def outline(self, polygon):
-        """The board edge as a closed polygon of frame points."""
-        self.poly = [(float(x), float(y)) for x, y in polygon]
-        for a, c in zip(self.poly, self.poly[1:] + self.poly[:1]):
-            s = pcbnew.PCB_SHAPE(self.b, pcbnew.SHAPE_T_SEGMENT)
-            s.SetStart(self.frame.P(*a))
-            s.SetEnd(self.frame.P(*c))
+    def outline(self, shape):
+        """The board edge: a list of frame points, or any other shape of shapes.py."""
+        self.poly = self._edge(shape)
+
+    def cutout(self, shape):
+        """An opening in the board: a shape of shapes.py. Parts packed by `place_near` keep clear of it."""
+        self.cutouts.append(self._edge(shape))
+
+    def _edge(self, shape):
+        """Draw a closed shape on Edge.Cuts. Returns it as a polygon."""
+        shape = shapes.normal(shape)
+        for kind, *points in shapes.path(shape):
+            s = pcbnew.PCB_SHAPE(self.b, {'line': pcbnew.SHAPE_T_SEGMENT, 'arc': pcbnew.SHAPE_T_ARC, 'circle': pcbnew.SHAPE_T_CIRCLE}[kind])
+            if kind == 'circle':
+                (x, y), r = points
+                s.SetStart(self.frame.P(x, y))              # the centre
+                s.SetEnd(self.frame.P(x + r, y))
+            elif kind == 'arc':
+                s.SetArcGeometry(*(self.frame.P(*p) for p in points))
+            else:
+                s.SetStart(self.frame.P(*points[0]))
+                s.SetEnd(self.frame.P(*points[1]))
             s.SetLayer(pcbnew.Edge_Cuts)
             s.SetWidth(MM(0.1))
             self.b.Add(s)
+        return [(x, y) for x, y in shapes.polygon(shape)]
 
     def text(self, text, x, y, side='front', size=None, rot=0.0):
         """A line of silkscreen text centred at a frame point. `size` is its height in mm; by default the fab's own."""
@@ -333,7 +350,7 @@ class Board:
 
     # ------------------------------------------------------------------ packer for parts without a given place
     def inside(self, r, edge=0.6):
-        return geometry.rect_in_polygon(r, self.poly, edge)
+        return geometry.rect_in_polygon(r, self.poly, edge) and not any(geometry.rect_meets_polygon(r, c, edge) for c in self.cutouts)
 
     def clear(self, r, gap=0.15, sides=SIDES, but=None):
         """True when a rectangle is `gap` clear of the blocked rectangles and of every part placed on one of `sides`
@@ -415,7 +432,7 @@ class Board:
                 s = w if cx > ax else -w
                 box = (min(ax, ax + s), y0 - w, max(ax, ax + s), y1 + w)
             else:
-                raise BoardError('edge_strips needs an outline of horizontal and vertical edges')
+                raise BoardError('edge_strips needs an outline of horizontal and vertical edges, without rounded corners')
             self.rule_area('Edge clearance', *box, footprints=False, tracks=True, vias=True, fills=False, block=False,
                            layers=layers)
 

@@ -98,6 +98,12 @@ def rect_in_polygon(rect, poly, margin=0.0):
     return not any(_seg_hits_rect(a, b, r) for a, b in zip(poly, poly[1:] + poly[:1]))
 
 
+def rect_meets_polygon(rect, poly, margin=0.0):
+    """True when the rectangle, grown by `margin` on every side, shares any area with the polygon."""
+    r = (rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin)
+    return any(_seg_hits_rect(a, b, r) for a, b in zip(poly, poly[1:] + poly[:1])) or point_in_polygon((r[0] + r[2]) / 2, (r[1] + r[3]) / 2, poly)
+
+
 def rects_overlap(a, b, gap=0.0):
     return a[0] < b[2] + gap and a[2] > b[0] - gap and a[1] < b[3] + gap and a[3] > b[1] - gap
 

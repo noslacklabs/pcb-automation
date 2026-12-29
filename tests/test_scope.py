@@ -48,8 +48,17 @@ def test_a_sound_script_passes_without_a_word(judge):
 OUTLINE = "{'outline': [[0, 0], [20, 0], [20, 10], [0, 10]], %s}"
 REFUSED = [
     # features the engine does not have
-    ({'CONSTRAINTS': OUTLINE % "'cutouts': [[[5, 5], [8, 5], [8, 8]]]"}, 'cut-outs in the outline are not supported'),
-    ({'CONSTRAINTS': OUTLINE % "'arcs': []"}, 'arcs in the outline are not supported'),
+    ({'CONSTRAINTS': OUTLINE % "'slots': []"}, "unknown key 'slots', did you mean 'cutouts'?"),
+    ({'CONSTRAINTS': OUTLINE % "'corner_radius': 3"}, "unknown key 'corner_radius', did you mean 'outline'?"),
+    # cut-outs nobody can make, or that are none
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [[[5, 5], [8, 5], [8, 8]]]"}, 'has square corners, at (5, 5), (8, 5), (8, 8)'),
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [{'slot': [[8, 5], [14, 5]], 'width': 0.8}]"}, 'is 0.8 mm wide, JLCPCB makes 1 mm or more'),
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [{'circle': [19, 5], 'diameter': 4}]"}, 'is not inside the outline'),
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [{'circle': [10, 5], 'diameter': 4}, {'circle': [13, 5], 'diameter': 4}]"}, 'cutouts[1] meets cutouts[0]'),
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [{'circle': [10, 5], 'diameter': 4}, {'circle': [10, 5], 'diameter': 2}]"}, 'cutouts[1] meets cutouts[0]'),
+    ({'CONSTRAINTS': OUTLINE % "'cutouts': [{'circle': [10, 5], 'diameter': 4}], 'holes': [{'ref': 'H1', 'at': [10, 5], 'footprint': 'x:y'}]"},
+     'takes away the place of hole H1'),
+    ({'CONSTRAINTS': "{'outline': {'rect': [0, 0, 20, 10], 'radius': 6}}"}, 'the radius is too large for the edge'),
     ({'ROUTE': "{'blind_vias': True}"}, 'blind or buried vias are not supported'),
     ({'SETUP': "{'layers': 1}"}, '1 copper layers are not supported'),
     ({'SETUP': "{'layers': 3}"}, '3 copper layers are not supported'),
@@ -107,7 +116,6 @@ def test_the_fab_decides_what_is_too_small(judge):
 
 @pytest.mark.parametrize('changes, what', [
     ({'SETUP': "{'layers': 6}"}, '6 copper layers'),
-    ({'CONSTRAINTS': "{'outline': [[0, 0], [20, 0], [20, 6], [18, 10], [0, 10]]}"}, 'an outline with edges at other angles'),
     ({'design': GOOD['design'].replace(R0603, 'Package_DFN_QFN:QFN-48-1EP_5x5mm_P0.35mm_EP3.7x3.7mm')}, 'lead pitch under 0.4 mm: R1'),
     ({'design': GOOD['design'].replace(R0603, 'Package_BGA:Alliance_TFBGA-54_8x8mm_Layout9x9_P0.8mm')}, 'ball-grid parts: R1'),
     ({'design': GOOD['design'].replace("2: 'LED'}", "2: 'AGND'}")}, 'more than one ground net (AGND, GND)'),
@@ -180,4 +188,4 @@ def test_the_known_keys_are_the_ones_the_stages_take():
 def test_the_command_reads_a_script_and_builds_nothing(tmp_path, capsys):
     from conftest import ROOT
     assert cli.main(['check', str(ROOT / 'examples' / 'usb_led' / 'board.py')]) == 0
-    assert capsys.readouterr().out == 'board.py: ok\n'
+    assert capsys.readouterr().out.startswith('board.py: ok\n- left out of the checks: Not fitted by the fab')
