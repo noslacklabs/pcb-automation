@@ -21,6 +21,7 @@ if errorlevel 1 (
 docker info >nul 2>nul
 if errorlevel 1 (
     echo Docker is installed, but it does not answer: start Docker Desktop and run this command again.
+    echo Or install KiCad 10 ^(https://www.kicad.org/download/^) and run   pcba setup
     exit /b 2
 )
 docker info --format "{{.OSType}}" | findstr /i linux >nul
