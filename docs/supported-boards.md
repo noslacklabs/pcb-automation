@@ -7,20 +7,21 @@ the list in seconds, before KiCad starts (`pcba check <board.py>` runs it alone)
 - **Unproven**: the engine may do it, but no board has shown it. The build runs, and the report lists it.
 - **Refused**: the engine cannot do it. The build stops with the reason.
 
-`two_side`, `quad` and `planes4` are small boards in `tests/boards/`. motor_driver, sensor_node and rp2040_board are the
+`two_side`, `quad`, `planes4`, `planes6`, `grounds`, `shaped` and `round` are small boards in `tests/boards/`. motor_driver, sensor_node and rp2040_board are the
 acceptance boards in `boards/` ([acceptance.md](acceptance.md)). The test suite builds all of them.
 
 ## Supported
 
 | Feature | Limits | Shown by |
 |---|---|---|
-| Copper layers | 2 or 4 | example, motor_driver, ic-tester, rp2040_board |
+| Copper layers | 2, 4 or 6 | example, motor_driver, ic-tester, rp2040_board, `planes6` |
 | Planes on inner layers | any number of them, one net each, solid over the board | ic-tester (one), rp2040_board (ground and supply) |
-| Ground pours on the outer layers | one ground net, stitched and with stray pieces tied down | example, ic-tester |
+| Ground pours on the outer layers | stitched and with stray pieces tied down; a second ground net has its own part of the board and meets the first in a net tie, a resistor or a ferrite bead | example, ic-tester, `grounds` |
 | Parts on the front and on the back | through-hole parts count on both sides | sensor_node, `two_side` |
 | Symbols of several units | | `quad` (LM324) |
 | Schematics over several sheets | nets join by name, as global labels or power symbols | example, ic-tester |
-| Outline | one polygon with horizontal, vertical and 45° edges | sensor_node (two cut corners), example, ic-tester |
+| Outline | one closed line with edges at any angle, corners rounded or not, or a circle | `shaped`, `round`, sensor_node (two cut corners), example |
+| Cut-outs | slots, rounded rectangles, circles, polygons; inside the outline, with round corners, as wide as the fab mills | `shaped`, `round` |
 | Lead pitch | 0.4 mm and wider | rp2040_board (QFN-56), ic-tester (0.5 mm) |
 | Vias | through vias | all |
 | Mechanics | mounting holes, parts fixed by the enclosure, keep-outs, all in the enclosure's frame | example, ic-tester |
@@ -34,15 +35,14 @@ acceptance boards in `boards/` ([acceptance.md](acceptance.md)). The test suite 
 
 The report lists these; the gates still judge the result.
 
-- 6 copper layers.
-- An outline with edges at other angles than 45° and 90°. (`board.edge_strips` refuses any sloped edge.)
 - Lead pitch under 0.4 mm.
 - Ball-grid parts. There is no fan-out recipe for them.
-- A second ground net. Pours and stitching know one; a second one needs its own copper in `layout`.
+- A second ground net that `ROUTE` gives no area, and a second ground on an inner plane.
 
 ## Refused
 
-- Cut-outs, slots and arcs in the outline.
+- Plated slots and plated edges as part of the outline (a part's own plated slots are fine), and tabs or V-cuts between boards.
+- Cut-outs with square corners: a milling cutter leaves them round.
 - Blind, buried and micro vias.
 - One layer, an odd number of layers, or more than 6.
 - Sizes below what the chosen fab publishes (`src/pcb_automation/data/fabs.json`, with the page and the date).

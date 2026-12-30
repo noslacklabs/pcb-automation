@@ -4,11 +4,15 @@ Each `parse_*` function turns one kicad-cli report into plain data and needs no 
 tested everywhere. The functions that run kicad-cli are tested where KiCad is installed.
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -27,6 +31,83 @@ def run(*args, ok=(0,), env=None):
     if r.returncode not in ok:
         raise KiCadError(f'kicad-cli {" ".join(map(str, args[:3]))} failed ({r.returncode}):\n{r.stdout}\n{r.stderr}')
     return r
+
+
+_LIB = re.compile(r'\(lib\s*\(name\s+(?:"([^"]+)"|([^\s()]+))\)')
+
+
+def _config_home():
+    """KiCad's own settings folder of this user (it appends the version itself)."""
+    if os.environ.get('KICAD_CONFIG_HOME'):
+        return Path(os.environ['KICAD_CONFIG_HOME'])
+    if os.name == 'nt':
+        return Path(os.environ.get('APPDATA', Path.home())) / 'kicad'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Preferences' / 'kicad'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'kicad'
+
+
+def config_dir():
+    """Where KiCad 10 keeps the user's library tables."""
+    return _config_home() / '10.0'
+
+
+def _slim(tables, names):
+    """One library table with only the libraries in `names` (None: with all), each from the first of `tables` (their texts) that
+    has it."""
+    head, rows = tables[0][:tables[0].index('(lib ')] if '(lib ' in tables[0] else tables[0].rstrip().removesuffix(')'), {}
+    for table in tables:
+        for m in _LIB.finditer(table):
+            name = m.group(1) or m.group(2)
+            if (names is None or name in names) and name not in rows:
+                end = table.find('\n', m.start())
+                rows[name] = '\t' + table[m.start():end if end > 0 else None].strip()
+    return head.rstrip() + '\n' + ''.join(row + '\n' for row in rows.values()) + ')\n'
+
+
+@contextlib.contextmanager
+def only_libraries(symbols, footprints, folder):
+    """While this is open, KiCad's programs know only these libraries, by a settings folder of their own under `folder`.
+
+    kicad-cli loads every library of the user's tables on each ERC and DRC: 222 symbol and 155 footprint libraries, about
+    4 of the 5 seconds such a call takes. With the ones a board uses, the reports are the same. It also makes the verdict
+    independent of the settings of whoever runs it, and of whether KiCad was ever opened here: KiCad's own table comes first,
+    the user's only for what is not in it. (A table KiCad 10 writes on its first start may be one row that refers to its own.)
+    Where the tables cannot be found, nothing changes.
+    """
+    tables = {}
+    for name, names in (('sym-lib-table', symbols), ('fp-lib-table', footprints)):
+        sources = [f for f in (config.kicad_share() / 'template' / name, config_dir() / name) if f.is_file()]
+        if not sources:
+            yield
+            return
+        tables[name] = _slim([f.read_text(encoding='utf-8') for f in sources], names if names is None else set(names))
+    key = hashlib.sha256('\0'.join(tables.values()).encode('utf-8')).hexdigest()[:16]
+    home = Path(folder).resolve() / key
+    (home / '10.0').mkdir(parents=True, exist_ok=True)
+    for name, text in tables.items():
+        if not (home / '10.0' / name).is_file():
+            part = home / '10.0' / f'{name}.{uuid.uuid4().hex}'          # process numbers repeat between containers
+            part.write_text(text, encoding='utf-8', newline='\n')
+            part.replace(home / '10.0' / name)              # two builds may do this at once
+    before = os.environ.get('KICAD_CONFIG_HOME')
+    os.environ['KICAD_CONFIG_HOME'] = str(home)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ['KICAD_CONFIG_HOME']
+        else:
+            os.environ['KICAD_CONFIG_HOME'] = before
+
+
+def stock_libraries(folder):
+    """All of KiCad's own libraries, where nobody has opened KiCad yet: it writes the user's tables on its first start, and without
+    them it warns about the library of every part. With tables, nothing changes. They are not written for the user: KiCad would
+    take that for its first start, and not offer to bring the settings over from an older version."""
+    if all((config_dir() / name).is_file() for name in ('sym-lib-table', 'fp-lib-table')):
+        return contextlib.nullcontext()
+    return only_libraries(None, None, folder)
 
 
 def version():
@@ -220,7 +301,7 @@ def footprint_dir():
     """KiCad's stock footprint libraries: $KICAD10_FOOTPRINT_DIR, else next to the configured binaries."""
     if os.environ.get('KICAD10_FOOTPRINT_DIR'):
         return Path(os.environ['KICAD10_FOOTPRINT_DIR'])
-    return config.kicad_cli().parent.parent / 'share' / 'kicad' / 'footprints'
+    return config.kicad_share() / 'footprints'
 
 
 def footprint_libraries(project_dir):

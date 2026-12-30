@@ -1,0 +1,129 @@
+name: boards
+
+# What a new user does, on real KiCad and Copper: the Docker image and the quickstart of the README, the setup without Docker on
+# Linux, Windows and macOS, and every test that needs KiCad. Nothing is published.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boards-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: the first command builds the image, the doctor finds everything
+        run: ./pcba doctor
+      - name: the example passes
+        run: ./pcba build examples/usb_led/board.py
+      - name: a new board passes as it is
+        run: |
+          ./pcba new lamp
+          ./pcba new lamp2 --plain
+          ./pcba build boards/lamp/board.py
+          ./pcba build boards/lamp2/board.py --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(r["verdict"]); sys.exit(r["verdict"] != "PASS")'
+      - name: a broken board does not
+        run: |
+          sed -i s/C21190/C25804/ boards/lamp2/board.py
+          if ./pcba build boards/lamp2/board.py; then echo 'a wrong part number passed'; exit 1; fi
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: acceptance sensor_node, tests: tests/test_acceptance.py -k sensor_node}
+          - {name: acceptance motor_driver, tests: tests/test_acceptance.py -k motor_driver}
+          - {name: acceptance rp2040, tests: tests/test_acceptance.py -k rp2040}
+          - {name: example, tests: tests/test_example_board.py tests/test_example_build.py tests/test_finish.py}
+          - {name: capabilities and templates, tests: tests/test_capabilities.py tests/test_template.py}
+          - name: everything else
+            tests: >-
+              tests --ignore=tests/test_acceptance.py --ignore=tests/test_example_board.py --ignore=tests/test_example_build.py
+              --ignore=tests/test_finish.py --ignore=tests/test_capabilities.py --ignore=tests/test_template.py
+    name: tests, ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: the image
+        run: ./pcba --version && docker tag "$(docker images --format '{{.Repository}}:{{.Tag}}' pcb-automation | head -1)" pcba-ci
+      - name: pytest
+        run: >-
+          docker run --rm --init --user root -v "$PWD:/work" -e PYTHONPATH=/work/src --entrypoint sh pcba-ci -c
+          'uv pip install -q --python /opt/pcba-env "pytest>=8" && exec /opt/pcba-env/bin/python -m pytest -ra ${{ matrix.tests }}'
+
+  # `pcba setup` on KiCad as its own installer leaves it, never opened
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, pcba: .\pcba}
+          - {os: macos-latest, pcba: ./pcba}
+          - {os: ubuntu-latest, pcba: ./pcba, container: 'kicad/kicad:10.0.4-full'}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container && fromJSON(format('{{"image":"{0}","options":"--user root"}}', matrix.container)) || null }}
+    name: setup without Docker, ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      KICAD: https://github.com/KiCad/kicad-source-mirror/releases/download/10.0.4
+    steps:
+      - uses: actions/checkout@v7
+      - name: KiCad from its installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -sSLf -o "$env:RUNNER_TEMP\kicad.exe" "$env:KICAD/kicad-10.0.4-x86_64.exe"
+          $s = Get-AuthenticodeSignature "$env:RUNNER_TEMP\kicad.exe"
+          $s.SignerCertificate.Subject
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'KiCad') { throw "the installer is not signed by KiCad: $($s.Status)" }
+          Start-Process "$env:RUNNER_TEMP\kicad.exe" -ArgumentList '/S', '/allusers' -Wait
+      - name: KiCad from its disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/kicad.dmg" "$KICAD/kicad-unified-universal-10.0.4.dmg"
+          yes | hdiutil attach -nobrowse -readonly -mountpoint /tmp/kicad "$RUNNER_TEMP/kicad.dmg" > /dev/null
+          codesign --verify --strict /tmp/kicad/KiCad/KiCad.app && spctl -a -vv /tmp/kicad/KiCad/KiCad.app
+          cp -R /tmp/kicad/KiCad /Applications/
+      - name: the image has KiCad, not venv (Linux)
+        if: runner.os == 'Linux'
+        run: apt-get update -q && apt-get install -yq python3-venv
+      - name: setup
+        run: ${{ matrix.pcba }} setup
+      - name: doctor
+        run: ${{ matrix.pcba }} doctor
+      - name: a new board
+        run: ${{ matrix.pcba }} new lamp
+      - name: passes
+        run: ${{ matrix.pcba }} build boards/lamp/board.py
+      - name: and so does the example
+        run: ${{ matrix.pcba }} build examples/usb_led/board.py
+      - name: a board on its own, DRC with a KiCad that nobody opened
+        run: ${{ matrix.pcba }} drc .scratch/boards/lamp/lamp.kicad_pcb
+      - name: a wrong part number does not pass (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          (Get-Content boards\lamp\board.py -Raw) -replace 'C21190', 'C25804' | Set-Content boards\lamp\board.py
+          .\pcba build boards\lamp\board.py
+          if ($LASTEXITCODE -ne 1) { throw "exit code $LASTEXITCODE" }
+          exit 0
+      - name: a wrong part number does not pass
+        if: runner.os != 'Windows'
+        run: |
+          sed -i.was s/C21190/C25804/ boards/lamp/board.py
+          code=0; ./pcba build boards/lamp/board.py || code=$?
+          test $code = 1
+      - name: what the logs say
+        if: failure()
+        shell: bash
+        run: find .scratch -name '*.log' -size +0 | while read -r f; do echo "== $f"; tail -n 60 "$f"; done

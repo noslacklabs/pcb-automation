@@ -15,7 +15,7 @@ dependencies = []                   # standard library only; KiCad and Copper ar
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 # Copper is not on PyPI. This is the release wheel evaluated in docs/evaluation.md, pinned by hash.
-# Install it into an environment built on KiCad's Python (see README, "Setup").
+# Install it into an environment built on KiCad's Python (`./pcba setup` does it, docs/setup.md).
 # The interference check's CAD kernel (OCCT through build123d), in the same environment or in [cad] python.
 cad = ["build123d==0.13.0"]
 copper = [

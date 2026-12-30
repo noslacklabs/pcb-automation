@@ -3,7 +3,7 @@
 import os
 import subprocess
 
-__version__ = '0.5.0'
+__version__ = '0.6.0.dev0'
 
 # Windows: what a started console program gets instead of a window of its own (for subprocess calls).
 NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}

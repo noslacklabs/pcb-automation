@@ -507,3 +507,18 @@ def current_path(pcb, kind, currents):
         raise ValueError(kind)
     board.save()
     return ampacity.measure(pcb, currents)
+
+
+def fills(pcb):
+    """{'net layer': {'area': mm2, 'pieces': n, 'box': [x0, y0, x1, y1] from the drill origin, Y up}} of the copper pours."""
+    b = pcbnew.LoadBoard(pcb)
+    o, out = b.GetDesignSettings().GetAuxOrigin(), {}
+    for z in b.Zones():
+        if not z.GetIsRuleArea():
+            for layer in z.GetLayerSet().Seq():
+                f = z.GetFilledPolysList(layer)
+                bb = f.BBox()
+                out[f'{z.GetNetname()} {b.GetLayerName(layer)}'] = {
+                    'area': f.Area() / 1e12, 'pieces': f.OutlineCount(),
+                    'box': [pcbnew.ToMM(v) for v in (bb.GetX() - o.x, o.y - bb.GetBottom(), bb.GetRight() - o.x, o.y - bb.GetY())]}
+    return out

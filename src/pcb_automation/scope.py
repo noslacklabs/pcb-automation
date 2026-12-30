@@ -5,9 +5,11 @@
 docs/supported-boards.md is the scope in words; this module applies it. Three outcomes:
 
 - `problems`: a mistake in the script (an unknown key, a net or part that does not exist), a feature the engine
-  does not have (cut-outs in the outline), or a size the fab does not make. The gate fails and the build stops.
+  does not have (blind vias), or a size the fab does not make. The gate fails and the build stops.
 - `unproven`: the engine may do it, but no board has shown it. The build goes on, and the report lists it.
 - `notes`: what is probably a slip but may be meant.
+
+`relaxed` lists what the script leaves out of the checks or vouches for itself (guard.py): allowed, and named in the report.
 """
 
 import ast
@@ -17,20 +19,19 @@ import inspect
 import re
 from pathlib import Path
 
-from . import ampacity, config, fabs, geometry, kicad, mech
+from . import ampacity, config, fabs, geometry, guard, kicad, mech, shapes
 
 # the names a board script may define (pipeline.py), each also as a function in lower case
 CONTRACT = ('DESIGN', 'FILES', 'CHECK_SCHEMATIC', 'CONSTRAINTS', 'LAYOUT', 'FAB', 'SETUP', 'DRU', 'FAB_REFS', 'ROUTE',
             'CURRENTS', 'MODEL', 'OUTPUT')
 SETUP = ('layers', 'layer_names', 'planes', 'rules', 'netclasses', 'class_nets', 'title')       # Board.setup's arguments
-GROUND = ('net', 'layers', 'stitch', 'pads')
+GROUND = ('net', 'layers', 'stitch', 'pads', 'area')
 PADS = ('thermal', 'solid_smd', 'solid')
 MAX_LAYERS = 6                  # keep-outs and plane handling know four inner layers
-PROVEN_LAYERS = (2, 4)
 PROVEN_PITCH = 0.4              # mm; the finest lead pitch a finished board has had
-REFUSED = {'cut-outs in the outline': ('cutout', 'cutouts', 'cut_outs', 'slots', 'inner', 'openings'),
-           'arcs in the outline': ('arc', 'arcs', 'radius', 'fillet', 'corner_radius'),
-           'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
+REFUSED = {'blind or buried vias': ('blind_vias', 'buried_vias', 'microvias')}
+MEANT = {'cutouts': ('slots', 'slot', 'inner', 'openings', 'windows'),
+         'outline': ('arc', 'arcs', 'radius', 'fillet', 'corner_radius')}      # round corners are a part of the outline
 _GROUND = re.compile(r'(^|[^A-Z])[A-Z]?(GND|VSS)([^A-Z]|$)')
 _PITCH = re.compile(r'_P(\d+(?:\.\d+)?)mm')
 _BALLS = re.compile(r'(BGA|CSP)', re.I)
@@ -46,7 +47,7 @@ def _unknown(given, known, where):
         if feature:
             out.append(f'{where}: {feature} are not supported ({key!r}); see docs/supported-boards.md')
             continue
-        near = difflib.get_close_matches(str(key), known, 1, 0.6)
+        near = difflib.get_close_matches(str(key), known, 1, 0.6) or [k for k, words in MEANT.items() if k in known and str(key).lower() in words]
         out.append(f'{where}: unknown key {key!r}' + (f', did you mean {near[0]!r}?' if near else f'; known: {", ".join(known)}'))
     return out
 
@@ -83,8 +84,6 @@ def _setup(setup, nets):
     if not isinstance(layers, int) or layers < 2 or layers % 2 or layers > MAX_LAYERS:
         problems.append(f'SETUP: {layers!r} copper layers are not supported (2, 4 or {MAX_LAYERS})')
         layers = 2
-    elif layers not in PROVEN_LAYERS:
-        unproven.append(f'{layers} copper layers')
     copper = ['F.Cu', *(f'In{i}.Cu' for i in range(1, layers - 1)), 'B.Cu']
     for name in setup.get('planes') or ():
         if name not in copper[1:-1]:
@@ -113,7 +112,31 @@ def _short(net):
     return net.rsplit('/', 1)[-1]
 
 
-def _route(route, nets, copper):
+def _ground_areas(grounds, poly):
+    """What is wrong with the parts of the board that several grounds share it in."""
+    problems, areas = [], []
+    for i, g in enumerate(grounds):
+        net, area = g.get('net', 'GND'), g.get('area')
+        if not area:
+            if i:
+                problems.append(f'ROUTE: ground {net} needs an `area`: only the first ground is poured over the whole board')
+            continue
+        if not i:
+            problems.append(f'ROUTE: the first ground, {net}, is poured over the whole board and has no `area`')
+        try:
+            area = shapes.polygon(shapes.normal(area))
+        except shapes.ShapeError as error:
+            problems.append(f'ROUTE: the area of {net}: {error}')
+            continue
+        if poly and not any(geometry.point_in_polygon(x, y, poly) for x, y in area) and shapes.gap(area, poly) > 0:
+            problems.append(f'ROUTE: the area of {net} is not on the board')
+        problems += [f'ROUTE: the areas of {net} and {other} overlap' for other, a in areas
+                     if shapes.gap(area, a) < 1e-6 or geometry.point_in_polygon(*area[0], a) or geometry.point_in_polygon(*a[0], area)]
+        areas.append((net, area))
+    return problems
+
+
+def _route(route, nets, copper, poly=None):
     from . import route as stage
     known = [k for k in inspect.signature(stage.route).parameters if k not in ('pcb', 'log', 'restart')] + ['attempts']
     problems = _unknown(route, known, 'ROUTE')
@@ -123,8 +146,12 @@ def _route(route, nets, copper):
     have = {_short(n) for n in nets}
     problems += [f'ROUTE: hand_laid names {n!r}, which is no net of the design' for n in route.get('hand_laid') or ()
                  if _short(n) not in have]
-    ground = route.get('ground')
-    if ground:
+    grounds = route.get('ground') or []
+    grounds = [grounds] if isinstance(grounds, dict) else grounds
+    if not isinstance(grounds, (list, tuple)) or not all(isinstance(g, dict) for g in grounds):
+        return [*problems, f'ROUTE: ground must be a dict, or a list of them, not {route["ground"]!r}']
+    problems += _ground_areas(grounds, poly)
+    for ground in grounds:
         problems += _unknown(ground, GROUND, 'ROUTE ground')
         if ground.get('net', 'GND') not in nets:
             problems.append(f"ROUTE: ground pours {ground.get('net', 'GND')!r}, which is no net of the design")
@@ -134,42 +161,53 @@ def _route(route, nets, copper):
     return problems
 
 
-def _crossing(poly):
-    """True when two edges of a closed polygon that are not neighbours cross."""
-    def turn(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+def _cutouts(c, poly, parts, fab):
+    """(problems, notes) of the cut-outs: on the board, apart from each other, and as a milling cutter can make them."""
+    problems, notes = [], []
+    cuts = [shapes.normal(s) for s in c['cutouts']]
+    polys = [shapes.polygon(s) for s in cuts]
+    least, room = fab['limits'].get('cutout_width'), fab['limits'].get('copper_edge', 0.0)
+    for i, (s, p) in enumerate(zip(cuts, polys)):
+        where = f'CONSTRAINTS: cutouts[{i}]'
+        if shapes.crossing(p):
+            problems.append(f'{where} crosses itself')
+        if not all(geometry.point_in_polygon(x, y, poly) for x, y in p) or shapes.gap(p, poly) < 1e-6:
+            problems.append(f'{where} is not inside the outline: make a notch part of the outline')
+        if least and shapes.narrowest(s) < least - fabs.EPS:
+            problems.append(f"{where} is {shapes.narrowest(s):g} mm wide, {fab['label']} makes {least:g} mm or more")
+        square = shapes.square_corners(s)
+        if square:
+            problems.append(f'{where} has square corners, at ' + ', '.join(f'({x:g}, {y:g})' for x, y in square[:4])
+                            + f": a milling cutter leaves them round. Give it a radius, {(least or 1.0) / 2:g} mm or more")
+        problems += [f'{where} meets cutouts[{j}]' for j in range(i) if shapes.gap(p, polys[j]) < room
+                     or geometry.point_in_polygon(*p[0], polys[j]) or geometry.point_in_polygon(*polys[j][0], p)]
+        problems += [f"{where} takes away the place of hole {h['ref']}" for h in c['holes'] if geometry.point_in_polygon(*h['at'], p)]
+        notes += [f"{where} lies under {f['ref']}" for f in c['fixed'] if geometry.point_in_polygon(*f['at'], p)]
+    return problems, notes
 
-    edges = list(zip(poly, poly[1:] + poly[:1]))
-    for i, (a, b) in enumerate(edges):
-        for j, (c, d) in enumerate(edges[i + 2:], i + 2):
-            if (i, j) != (0, len(edges) - 1) and turn(a, b, c) * turn(a, b, d) < 0 and turn(c, d, a) * turn(c, d, b) < 0:
-                return True
-    return False
 
-
-def _constraints(c, parts):
+def _constraints(c, parts, fab):
     problems, unproven = [], []
     if isinstance(c, dict):
-        problems += _unknown(c, ('units', 'frame', 'outline', 'thickness', 'holes', 'fixed', 'keepouts', 'source'), 'CONSTRAINTS')
+        problems += _unknown(c, mech.KEYS, 'CONSTRAINTS')
         if problems:
             return problems, unproven, []
     try:
         c = mech.validate(c)
     except mech.MechError as error:
         return [f'CONSTRAINTS: {error}'], unproven, []
-    if _crossing(c['outline']):
+    poly = shapes.polygon(shapes.normal(c['outline']))
+    if shapes.crossing(poly):
         problems.append('CONSTRAINTS: the outline crosses itself')
     problems += [f"CONSTRAINTS: {f['ref']} is fixed and is no part of the design" for f in c['fixed'] if f['ref'] not in parts]
     problems += [f"CONSTRAINTS: hole {h['ref']} at ({h['at'][0]:g}, {h['at'][1]:g}) is outside the outline" for h in c['holes']
-                 if not geometry.point_in_polygon(*h['at'], c['outline'])]
+                 if not geometry.point_in_polygon(*h['at'], poly)]
     problems += [f"CONSTRAINTS: hole {h['ref']} is no part of the design and names no footprint" for h in c['holes']
                  if h['ref'] not in parts and not h['footprint']]
-    edges = [(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(c['outline'], c['outline'][1:] + c['outline'][:1])]
-    if any(min(dx, dy) > 1e-6 and abs(dx - dy) > 1e-6 for dx, dy in edges):
-        unproven.append('an outline with edges at other angles than 45 and 90 degrees')
     notes = [f"CONSTRAINTS: {f['ref']} is fixed at ({f['at'][0]:g}, {f['at'][1]:g}), outside the outline" for f in c['fixed']
-             if not geometry.point_in_polygon(*f['at'], c['outline'])]
-    return problems, unproven, notes
+             if not geometry.point_in_polygon(*f['at'], poly)]
+    bad, more = _cutouts(c, poly, parts, fab)
+    return problems + bad, unproven, notes + more
 
 
 def _parts(design):
@@ -182,10 +220,24 @@ def _parts(design):
                   and any(float(v) < PROVEN_PITCH for v in _PITCH.findall(p.footprint)))
     if fine:
         out.append(f'lead pitch under {PROVEN_PITCH} mm: ' + ', '.join(fine))
-    grounds = sorted(n for n in design.nets() if _GROUND.search(_short(n).upper()))
-    if len(grounds) > 1:
-        out.append(f'more than one ground net ({", ".join(grounds)}): pours and stitching know one')
     return out
+
+
+def _grounds(design, route):
+    """(unproven, notes): ground nets without copper of their own, and where the grounds meet."""
+    grounds = sorted(n for n in design.nets() if _GROUND.search(_short(n).upper()))
+    given = route.get('ground')
+    poured = [_short(g.get('net', 'GND')) for g in ([given] if isinstance(given, dict) else given or []) if isinstance(g, dict)]
+    bare = [n for n in grounds if _short(n) not in poured]
+    unproven = [f'more than one ground net, and no copper for {", ".join(bare)}: ROUTE takes a list of grounds, each with its area'] \
+        if len(grounds) > 1 and bare else []
+    notes, first = [], next((n for n in grounds if _short(n) in poured[:1]), grounds[0] if grounds else None)
+    for n in grounds:
+        if n != first:
+            joints = sorted(p.ref for p in design.parts.values() if {n, first} <= set(p.pins.values()) and len(p.pins) == 2)
+            notes.append(f'{_short(first)} and {_short(n)} meet in {", ".join(joints)}' if joints else
+                         f'no two-pin part joins {_short(first)} and {_short(n)}: they are apart, as for an isolated supply')
+    return unproven, notes
 
 
 def _footprints(design, own, model):
@@ -214,6 +266,45 @@ def _footprints(design, own, model):
                       f"{'it' if len(bare) == 1 else 'them'}: the interference stage needs a stand-in body"] if bare else []
 
 
+def _enclosure(board, file):
+    """The `constraints()` of the board's enclosure script, called; None when the script has none. `file` is the constraints file."""
+    from . import pipeline
+    target = board.target('model')
+    path = Path(target.rpartition(':')[0]) if target and target.rpartition(':')[0].endswith('.py') else file.parent / 'enclosure.py'
+    if not path.is_file() or not re.search(r'^def constraints\(', path.read_text(encoding='utf-8'), re.M):
+        return None
+    return pipeline.load(path).constraints()
+
+
+def write_constraints(board):
+    """`pcba constraints`: the constraints file, written from the enclosure script. Returns its path."""
+    from .pipeline import PipelineError, _get
+    name = _get(board.m, 'constraints')
+    if isinstance(name, dict):
+        raise PipelineError(f'{board.script.name} has its constraints in the script itself: there is no file to write')
+    file = board.script.parent / (name or 'constraints.json')
+    try:
+        found = _enclosure(board, file)
+        if found is None:
+            raise PipelineError(f'no enclosure script with a constraints() beside {board.script.name}')
+        text = mech.dumps(found)
+    except mech.MechError as error:
+        raise PipelineError(f'constraints(): {error}') from error
+    file.write_text(text, encoding='utf-8', newline='\n')
+    return file
+
+
+def _stale(board, file):
+    """A constraints file that is not what the enclosure script gives now: the board and the box would drift apart."""
+    try:
+        found = _enclosure(board, file)
+        if found is None or mech.validate(found) == mech.load(file):
+            return None
+    except Exception:                   # the script needs something that is not here, or says itself what is wrong later
+        return None
+    return f'CONSTRAINTS: {file.name} is not what the enclosure script gives now: run `pcba constraints {board.script}`'
+
+
 def _function(target):
     """What is wrong with a 'file.py:function' target, without running the file; None when it is there."""
     where, _, name = target.rpartition(':')
@@ -239,7 +330,7 @@ def check(board, stages=()):
     try:
         design = board.design
     except Exception as error:           # the script's own mistake, in its words
-        return {'ok': False, 'problems': [*problems, f'design(): {error}'], 'unproven': [], 'notes': []}
+        return {'ok': False, 'problems': [*problems, f'design(): {error}'], 'unproven': [], 'notes': [], 'relaxed': []}
     nets = design.nets()
     setup = _value(m, 'setup', problems) or {}
     bad, more, notes, copper = _setup(setup, nets)
@@ -255,7 +346,7 @@ def check(board, stages=()):
     if later:
         if not callable(getattr(m, 'layout', None)):
             problems.append('the script defines no layout(board)')
-        before = len(problems)
+        before, poly = len(problems), None
         c = _value(m, 'constraints', problems, (dict, str, Path), 'a dict or a file name')
         if c is None and len(problems) == before:
             problems.append('the script defines no CONSTRAINTS')
@@ -263,14 +354,24 @@ def check(board, stages=()):
             pass
         else:
             try:
+                stale = None if isinstance(c, dict) else _stale(board, board.script.parent / c)
+                problems += [stale] if stale else []
                 c = c if isinstance(c, dict) else mech.read(board.script.parent / c)
-                bad, more, outside = _constraints(c, design.parts)
+                bad, more, outside = _constraints(c, design.parts, board.fab)
                 problems, unproven, notes = problems + bad, unproven + more, notes + outside
+                poly = shapes.polygon(shapes.normal(mech.validate(c)['outline'])) if not bad else None
             except (OSError, ValueError) as error:
                 problems.append(f'CONSTRAINTS: {error}')
-        problems += _route(_value(m, 'route', problems) or {}, nets, copper)
+        route = _value(m, 'route', problems) or {}
+        problems += _route(route, nets, copper, poly)
+        bad, more = _grounds(design, route)
+        unproven, notes = unproven + bad, notes + more
         problems += ampacity.problems(_value(m, 'currents', problems) or {}, design)
     wrong = _function(target) if target else None
     problems += [wrong] if wrong else []
-    return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'fab': board.fab['label'],
+    dru = _value(m, 'dru', problems, str, 'the text of a custom rules file') or ''
+    problems += [f'DRU: the rule {name!r} makes a finding less than an error: a check may not be switched off'
+                 for name in guard.rules_off(dru)]
+    relaxed = guard.relaxed(design, board.fab, dru, _value(m, 'currents', []) or {}, model=bool(target) or not later)
+    return {'ok': not problems, 'problems': problems, 'unproven': unproven, 'notes': notes, 'relaxed': relaxed, 'fab': board.fab['label'],
             'parts': len(design.parts), 'nets': len(nets), 'layers': setup.get('layers', 2)}

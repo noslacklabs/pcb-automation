@@ -36,7 +36,7 @@ def prepare(online=False):
     """Set Copper's environment for this process. Call before importing anything from copper_kicad."""
     found = installed_version()
     if found is None:
-        raise CopperError('Copper is not installed in this environment (README, "Setup")', code='NOT_INSTALLED')
+        raise CopperError('Copper is not installed in this environment (run ./pcba setup)', code='NOT_INSTALLED')
     if found != PINNED:
         raise CopperError(f'Copper {found} is installed; this adapter is written against {PINNED}', code='WRONG_VERSION')
     os.environ['COPPER_HOME'] = str(config.scratch_dir() / 'copper-home')
@@ -47,6 +47,7 @@ def prepare(online=False):
     else:
         os.environ['COPPER_OFFLINE'] = '1'
     seed_probe_configs('.'.join(kicad.version().split('.')[:2]))
+    see_the_whole_app()
 
 
 def seed_probe_configs(series):
@@ -73,6 +74,21 @@ def seed_probe_configs(series):
 
     mkdtemp._pcba_seeded = True
     tempfile.mkdtemp = mkdtemp
+
+
+def see_the_whole_app():
+    """Work around Copper 1.1.0 on macOS: of a kicad-cli that is named to it, it takes the folder for KiCad's own, and on macOS that is
+    KiCad.app/Contents/MacOS. It then finds neither KiCad's libraries nor its Python. The app itself is two folders up."""
+    from copper_kicad.kicad import env
+    if getattr(env._mk, '_pcba_app', False):
+        return
+    plain = env._mk
+
+    def _mk(version, root, cli):
+        return plain(version, cli.parents[2] if cli.parent.name == 'MacOS' and root == cli.parent else root, cli)
+
+    _mk._pcba_app, _mk._pcba_plain = True, plain
+    env._mk = _mk
 
 
 def _raise(error):

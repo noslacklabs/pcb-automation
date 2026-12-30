@@ -1,0 +1,59 @@
+#!/bin/sh
+# One command for everything, from any folder:   ./pcba doctor | new | check | build | ...   (./pcba help)
+#
+# It runs in the environment that `./pcba setup` made here (.venv, on your own KiCad 10). Without one it runs in a Docker
+# image that has KiCad and every tool; the first run builds that image. PCBA_DOCKER=1 asks for the image in any case.
+set -eu
+self=$0
+while [ -h "$self" ]; do                        # called through a link: find the checkout it belongs to
+    to=$(readlink "$self")
+    case $to in /*) self=$to ;; *) self=$(dirname "$self")/$to ;; esac
+done
+root=$(cd "$(dirname "$self")" && pwd -P)
+
+if [ "${1:-}" = setup ]; then
+    shift
+    for python in python3 python /Applications/KiCad*/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3 \
+                  "/c/Program Files/KiCad/10.0/bin/python.exe"; do
+        if command -v "$python" >/dev/null 2>&1 && "$python" -c '' 2>/dev/null; then exec "$python" "$root/scripts/setup.py" "$@"; fi
+    done
+    echo 'pcba setup needs a Python to start with. Install KiCad 10 (it brings one), or Python 3.' >&2
+    exit 2
+fi
+
+if [ -z "${PCBA_DOCKER:-}" ]; then
+    for python in "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe"; do
+        if [ -x "$python" ]; then exec "$python" -m pcb_automation "$@"; fi
+    done
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo 'pcba is not set up yet. Either:' >&2
+    echo '  install KiCad 10 (https://www.kicad.org/download/) and run   ./pcba setup' >&2
+    echo '  or install Docker (https://docs.docker.com/get-started/get-docker/) and run this command again' >&2
+    exit 2
+fi
+if ! docker info >/dev/null 2>&1; then
+    echo 'Docker is installed, but it does not answer: start Docker and run this command again.' >&2
+    echo "('docker info' says why. On Linux your user may have to be in the group docker.)" >&2
+    exit 2
+fi
+
+# The image holds the tools. The code comes from this checkout, so only a change of the tools asks for a new image.
+image=${PCBA_IMAGE:-pcb-automation:$(cat "$root/Dockerfile" "$root/scripts/setup.py" "$root"/requirements/*.txt | cksum | cut -d ' ' -f 1)}
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "First run: building the Docker image $image. It downloads about 2 GB, once." >&2
+    docker build --platform linux/amd64 -t "$image" ${PCBA_DOCKER_BUILD:-} "$root" >&2
+fi
+here=$(pwd -P)
+set -- "$image" "$@"
+case $here/ in "$root"/*) ;; *) set -- -v "$here:$here" "$@" ;; esac       # a board kept outside the checkout
+if [ -t 0 ] && [ -t 1 ]; then set -- -t "$@"; fi
+if [ -n "${PCBA_SCRATCH:-}" ]; then
+    mkdir -p "$PCBA_SCRATCH"
+    scratch=$(cd "$PCBA_SCRATCH" && pwd -P)
+    set -- -v "$scratch:$scratch" -e "PCBA_SCRATCH=$scratch" "$@"
+fi
+# same paths inside as outside, and files that belong to you
+exec docker run --rm -i --init --platform linux/amd64 --user "$(id -u):$(id -g)" -v "$root:$root" -w "$here" \
+    -e "PYTHONPATH=$root/src" -e PYTHONDONTWRITEBYTECODE=1 "$@"

@@ -31,12 +31,23 @@ return d.validate()
 
 ```python
 {'units': 'mm', 'frame': {'origin': [100, 100], 'y': 'up'}, 'thickness': 1.6,
- 'outline': [[x, y], ...],                                   # the board edge, in the enclosure frame
+ 'outline': [[x, y], ...],                                   # the board edge, in the enclosure frame; round corners: below
+ 'cutouts': [{'slot': [[x0, y0], [x1, y1]], 'width': 3}],    # openings in the board, optional
  'holes': [{'ref': 'H1', 'at': [x, y], 'footprint': 'MountingHole:MountingHole_2.2mm_M2'}],
  'fixed': [{'ref': 'J1', 'at': [x, y], 'rot': 0, 'anchor': 'origin',          # origin | center | ll | pad:N
             'check': [{'pad': 'A6', 'at': [x, y]}]}],                         # where a pad must land
  'keepouts': [{'name': '...', 'rect': [x0, y0, x1, y1], 'no': ['footprints'], 'layers': ['F.Cu']}]}
 ```
+
+A shape, for `outline` and for each of `cutouts`, is one of these:
+
+- `[[x, y], ...]`, a polygon; `[x, y, 3]` rounds that corner with 3 mm, `{'points': [...], 'radius': 3}` rounds them all;
+- `{'rect': [x0, y0, x1, y1], 'radius': 3}`, `{'circle': [x, y], 'diameter': 30}`, `{'slot': [[x0, y0], [x1, y1]], 'width': 3}`
+  (from the centre of one round end to the centre of the other).
+
+A cut-out needs round corners (0.5 mm is usual) and the width the fab mills: 1 mm at JLCPCB. It lies inside the outline; a notch at
+the edge belongs to the outline. The routers, `place_near`, the pours and the finish go round it, and the fab stage proves that the
+board has exactly these. In `model()` the opening is in the board body by itself.
 
 `frame.origin` is where the enclosure's corner sits on the KiCad page; it becomes the drill origin, so
 every fab file and the STEP are in the enclosure's frame. A fixed part is locked: `layout()` cannot move it.
@@ -128,6 +139,7 @@ the gap between its pads: a TSSOP-8 INA240 or an MSOP-10 INA226 fits, a SOIC-8 I
 | `FAB` | `'jlcpcb'` (default), `'pcbway'`, `'oshpark'`, or a JSON file next to the script (below) | check, schematic, layout, fab |
 | `SETUP` | `{'layers': 2, 'netclasses': {'Default': (0.2, 0.15, 0.6, 0.3)}, 'class_nets': {'GND': 'Power'}}` | layout |
 | `ROUTE` | `{'engine': 'copper', 'ground': {'net': 'GND', 'layers': ['F.Cu', 'B.Cu'], 'stitch': 5.0, 'pads': 'solid_smd'}, 'gap_track': (0.2, 0.15)}`; also `passes`, `budget` (s), `time_limit` (s), `attempts` | route |
+| `ROUTE`, two grounds | `'ground': [{'net': 'GND', 'stitch': 5.0}, {'net': 'AGND', 'area': {'rect': [18, 1, 39, 21]}, 'stitch': 5.0}]`: the first is poured over the whole board, each other one over its `area` (a shape as in the constraints, in their frame). Let them meet in one place, a `Device:NetTie_2` with a `NetTie:` footprint on the border, `not_assembled` | route |
 | `CURRENTS` | `{'rise': 10, 'paths': [('VIN', 3.0, 'J1', 'F1'), ('GND', 3.0, 'U1', 'J1')]}`: net, amperes r.m.s., from, to (a part, or a pad as `U1.33`); `outer` and `inner` copper in um | check, route |
 | `CONSTRAINTS`, `MODEL` | `'constraints.json'`, `'enclosure.py:model'` | check, layout, interference |
 | `FAB_REFS` | `['Resistor_SMD:*']`: references on the silkscreen only where they fit | layout |
@@ -146,6 +158,7 @@ finishes dense boards), `freerouting+copper` (Copper's router on what Freeroutin
 ## Look-ups
 
 ```
+pcba find usb_c receptacle 16p      KiCad's own symbols and footprints that have all of these words
 pcba check boards/<name>/board.py   everything the check stage finds, in under a second
 pcba part MCU_ST_STM32F0:STM32F042F6Px --footprint Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm
 pcba parts "100nF 0603"             also an MPN or a number: pcba parts C25804

@@ -144,6 +144,7 @@ def _check(step, pos, model, assembled=None, outline_box=None, no_model=(), para
         out['items'] = len(result['items'])
     out['overlaps'] = [{'a': a, 'b': b, 'mm3': round(v, 3)} for a, b, v in hits]
     out['stand_ins'] = stand_ins
+    out['allowed'] = [list(pair) for pair in result.get('allowed', ())]
     out['without_body'] = sorted((set(no_model) | set(board.values) - set(board.parts)) - set(stand_ins))
     if hits:
         problems.append(f'{len(hits)} overlaps: ' + '; '.join(f'{a} <-> {b} ({v:.2f} mm3)' for a, b, v in hits[:10]))

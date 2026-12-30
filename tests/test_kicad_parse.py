@@ -72,3 +72,21 @@ def test_erc_counts_all_sheets_by_severity_and_type():
 
 def test_a_clean_erc_report():
     assert kicad.parse_erc({'sheets': [{'path': '/', 'violations': []}]}) == {'errors': 0, 'warnings': 0, 'by_type': {}}
+
+
+def test_the_library_table_of_a_build_does_not_depend_on_the_users(tmp_path, monkeypatch):
+    """KiCad 10 may give a new user a table of one row that refers to its own one: the board's libraries are found all the same."""
+    row = '\t(lib (name "{0}") (type "KiCad") (uri "{1}/{0}") (options "") (descr ""))\n'
+    share, user = tmp_path / 'share', tmp_path / 'user'
+    for where, rows in ((share / 'template', [('Device', 'stock'), ('Diode', 'stock')]),
+                        (user / '10.0', [('Device', 'mine'), ('Own', 'mine')])):
+        where.mkdir(parents=True)
+        for name in ('sym-lib-table', 'fp-lib-table'):
+            (where / name).write_text('(lib_table\n\t(version 7)\n' + ''.join(row.format(*r) for r in rows) + ')\n', encoding='utf-8')
+    monkeypatch.setenv('KICAD_CONFIG_HOME', str(user))
+    monkeypatch.setattr(kicad.config, 'kicad_share', lambda: share)
+    with kicad.only_libraries(['Device', 'Own'], ['Device'], folder=tmp_path / 'slim'):
+        table = (kicad.config_dir() / 'sym-lib-table').read_text(encoding='utf-8')
+        assert 'stock/Device' in table and 'mine/Own' in table and 'mine/Device' not in table and 'Diode' not in table
+        assert table.count('(') == table.count(')')
+    assert kicad.config_dir() == user / '10.0'

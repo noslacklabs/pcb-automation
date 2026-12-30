@@ -6,6 +6,7 @@ The file (JSON) is the one place where the board and the enclosure meet:
       "units": "mm",
       "frame": {"origin": [20.0, 150.0], "y": "up"},
       "outline": [[x, y], ...],
+      "cutouts": [{"slot": [[x0, y0], [x1, y1]], "width": 3}],
       "thickness": 1.6,
       "holes": [{"ref": "H1", "at": [x, y], "footprint": "MountingHole:MountingHole_2.2mm_M2"}],
       "fixed": [{"ref": "J1", "at": [x, y], "rot": 180, "anchor": "origin",
@@ -18,6 +19,8 @@ KiCad page, and `frame.y` says whether its Y axis points up (a CAD model) or dow
 origin becomes the board's drill origin, so gerbers, the placement file and the board STEP come
 out in the CAD frame and the STEP drops back into the model without an offset.
 
+- `outline` and each of `cutouts` is a shape of shapes.py: a polygon whose corners may be rounded (`[x, y, radius]`, or
+  `{"points": [...], "radius": 3}` for all of them), a `rect`, a `slot` or a `circle`.
 - `holes`: a hole whose `ref` is a schematic part is that part, placed and locked; any other is
   added as a board-only footprint and needs `footprint`.
 - `fixed`: parts the enclosure positions (connectors, indicators). `anchor` is `origin`
@@ -31,9 +34,12 @@ out in the CAD frame and the STEP drops back into the model without an offset.
 import json
 from pathlib import Path
 
+from . import shapes
+
 ANCHORS = ('origin', 'center', 'll')
 FORBID = ('footprints', 'tracks', 'vias', 'fills')
 TOLERANCE = 0.01
+KEYS = ('units', 'frame', 'outline', 'cutouts', 'thickness', 'holes', 'fixed', 'keepouts', 'source')
 
 
 class MechError(ValueError):
@@ -50,11 +56,22 @@ def _area(poly):
     return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])) / 2
 
 
+def _shape(value, what):
+    """A shape in its normal form: a list of points, or the dict of a circle."""
+    try:
+        shape = shapes.normal(value)
+    except shapes.ShapeError as error:
+        raise MechError(f'{what}: {error}') from error
+    if abs(_area(shapes.polygon(shape))) < 1e-6:
+        raise MechError(f'{what}: a polygon of at least three points with an area is needed')
+    return shape.get('points', shape)
+
+
 def validate(c):
     """Check a constraints dict and return it with defaults filled in. Raises MechError with the reason."""
     if not isinstance(c, dict):
         raise MechError('the constraints file must hold one JSON object')
-    unknown = set(c) - {'units', 'frame', 'outline', 'thickness', 'holes', 'fixed', 'keepouts', 'source'}
+    unknown = set(c) - set(KEYS)
     if unknown:
         raise MechError('unknown keys: ' + ', '.join(sorted(unknown)))
     if c.get('units', 'mm') != 'mm':
@@ -63,13 +80,12 @@ def validate(c):
     frame['origin'] = list(_point(frame.get('origin', [0, 0]), 'frame.origin'))
     if frame.setdefault('y', 'down') not in ('up', 'down'):
         raise MechError(f'frame.y must be "up" or "down", not {frame["y"]!r}')
-    outline = [list(_point(p, f'outline[{i}]')) for i, p in enumerate(c.get('outline') or [])]
-    if len(outline) < 3 or abs(_area(outline)) < 1e-6:
-        raise MechError('outline: a polygon of at least three points with an area is needed')
+    outline = _shape(c.get('outline') or [], 'outline')
+    cutouts = [_shape(s, f'cutouts[{i}]') for i, s in enumerate(c.get('cutouts') or [])]
     thickness = c.get('thickness', 1.6)
     if not isinstance(thickness, (int, float)) or thickness <= 0:
         raise MechError(f'thickness must be a positive number, not {thickness!r}')
-    out = {'units': 'mm', 'frame': frame, 'outline': outline, 'thickness': float(thickness), 'holes': [], 'fixed': [],
+    out = {'units': 'mm', 'frame': frame, 'outline': outline, 'cutouts': cutouts, 'thickness': float(thickness), 'holes': [], 'fixed': [],
            'keepouts': [], 'source': c.get('source', '')}
     seen = set()
 
@@ -124,9 +140,9 @@ def load(path):
 def dumps(c):
     """A constraints dict as the text of its file: one item per line, so that a moved part is one changed line."""
     c = validate(c)
-    lines = ['{', f' "units": "mm",', f' "source": {json.dumps(c["source"])},', f' "frame": {json.dumps(c["frame"])},',
+    lines = ['{', ' "units": "mm",', f' "source": {json.dumps(c["source"])},', f' "frame": {json.dumps(c["frame"])},',
              f' "thickness": {json.dumps(c["thickness"])},', f' "outline": {json.dumps(c["outline"])},']
-    for key in ('holes', 'fixed', 'keepouts'):
+    for key in (*(['cutouts'] if c['cutouts'] else []), 'holes', 'fixed', 'keepouts'):
         rows = ',\n'.join('  ' + json.dumps(item) for item in c[key])
         lines.append(f' "{key}": [' + ('\n' + rows + '\n ' if rows else '') + ']' + (',' if key != 'keepouts' else ''))
     return '\n'.join(lines) + '\n}\n'
@@ -173,9 +189,19 @@ def outline_box(c):
 
 
 def outline_points(c):
-    """The outline's corners in the frame of outline_box: a cut corner does not show in the box."""
+    """The outline's points in the frame of outline_box: a cut or rounded corner does not show in the box."""
     c = validate(c)
-    return [[p[0], p[1] if c['frame']['y'] == 'up' else -p[1]] for p in c['outline']]
+    return up(c, shapes.polygon(shapes.normal(c['outline'])))
+
+
+def cutout_points(c):
+    """The points of every cut-out, in the same frame."""
+    c = validate(c)
+    return [up(c, shapes.polygon(shapes.normal(s))) for s in c['cutouts']]
+
+
+def up(c, points):
+    return [[x, y if c['frame']['y'] == 'up' else -y] for x, y in points]
 
 
 def frame(c):
@@ -192,7 +218,9 @@ def apply(board, c):
     """
     c = validate(c)
     board.outline(c['outline'])
-    report = {'outline_points': len(c['outline']), 'holes': [], 'fixed': [], 'keepouts': len(c['keepouts'])}
+    for shape in c['cutouts']:
+        board.cutout(shape)
+    report = {'outline_points': len(board.poly), 'cutouts': len(c['cutouts']), 'holes': [], 'fixed': [], 'keepouts': len(c['keepouts'])}
     for h in c['holes']:
         if h['ref'] in board.fp:
             board.fix(h['ref'], *h['at'], at='origin')
@@ -218,7 +246,7 @@ def apply(board, c):
         no = set(k['no'])
         board.rule_area(k['name'], *k['rect'], footprints='footprints' in no, tracks='tracks' in no, vias='vias' in no,
                         fills='fills' in no, block='footprints' in no, layers=k['layers'])
-    outside = [ref for ref in report['holes'] + report['fixed'] if not _touches(board.rect(ref), c['outline'])]
+    outside = [ref for ref in report['holes'] + report['fixed'] if not _touches(board.rect(ref), board.poly)]
     if outside:
         raise MechError('placed outside the outline: ' + ', '.join(outside))
     return report

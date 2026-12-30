@@ -1,82 +1,156 @@
-"""`pcba`: `build` runs a board script through every stage and stops at the first failed gate; `check` only reads it; `bench`
-routes the same boards with every engine; `doctor` shows what this machine has; `parity` compares a
-schematic with its declared netlist; `drc` is KiCad's verdict on a board; `part` and `parts` look up a
-symbol's pins and the fab's parts table when declaring a part; `render` takes pictures of a board.
+"""`pcba`: from a board script to a checked board.
+
+`doctor` shows what this machine has and what is missing; `new` starts a board from a template that passes; `constraints` writes
+what the enclosure fixes on it; `check` reads a board script in seconds; `build` runs it through every stage and stops at the first failed gate; `find`, `part` and `parts`
+look up symbols, footprints, pins and the fab's parts; `render` takes pictures of a board; `guide` is the way from a request to
+a finished board; `parity` and `drc` are KiCad's verdict on a schematic and a board; `bench` compares the routers; `mcp`
+serves the same commands to an agent that has no shell.
+
+Exit codes: 0 passed, 1 a check failed, 2 it could not run. With `--json` the answer is one JSON object on stdout.
 """
 
 import argparse
+import contextlib
+import json
+import os
 import sys
 from pathlib import Path
 
-from . import __version__, config, copper, fabs, freerouting, kicad, parity, pipeline
+from . import __version__, config, copper, fabs, kicad, parity, pipeline, start
+
+REPO = Path(__file__).resolve().parents[2]
+GUIDES = {'design': Path(__file__).resolve().parent / 'guide' / 'design.md',
+          'reference': Path(__file__).resolve().parent / 'guide' / 'reference.md',
+          'supported': REPO / 'docs' / 'supported-boards.md'}
 
 
-def doctor():
-    ok = True
-    print(f'pcb-automation {__version__}')
-    print(f'local.toml     {config.local_file() or "not found (environment variables only)"}')
+@contextlib.contextmanager
+def _quiet_stdout():
+    """What a stage or a tool it starts prints goes to stderr: stdout is for the answer."""
+    sys.stdout.flush()
     try:
-        print(f'kicad-cli      {config.kicad_cli()}')
-        version = kicad.version()
-        print(f'KiCad          {version}')
-        if not version.startswith('10.'):
-            ok = False
-            print('               KiCad 10 is required')
-    except (config.ConfigError, kicad.KiCadError, OSError) as error:
-        ok = False
-        print(f'KiCad          missing: {error}')
-    found = copper.installed_version()
-    note = '' if found == copper.PINNED else f'  (pinned: {copper.PINNED}; the schematic stage needs it)'
-    print(f'Copper         {found or "not installed"}{note}')
+        keep = os.dup(1)
+        os.dup2(2, 1)
+    except OSError:                     # no real stdout (a test runner): the Python level is enough
+        keep = None
     try:
-        print(f'pcbnew Python  {config.kicad_python()}')
-    except config.ConfigError as error:
-        print(f'pcbnew Python  missing: {error}  (the layout and route stages need it)')
-    try:
-        java, jar = freerouting.settings()
-        print(f'Freerouting    {jar}  (Java: {java})')
-    except config.ConfigError as error:
-        print(f'Freerouting    not configured: {error}  (optional: the second routing engine)')
-    try:
-        print(f'CAD Python     {config.cad_python()}')
-    except config.ConfigError as error:
-        print(f'CAD Python     missing: {error}  (the interference stage needs it)')
-    print(f'scratch        {config.scratch_dir()}')
-    return 0 if ok else 1
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if keep is not None:
+            os.dup2(keep, 1)
+            os.close(keep)
 
 
-def build(script, stages=None, engine=None, out=None, redraw=True, fab=None):
+def _json(data):
+    print(json.dumps(data, indent=1, default=str))
+
+
+def doctor(as_json=False):
+    """Exit code 0 when every stage of a build can run here."""
+    from . import doctor as doctor_
+    report = doctor_.report()
+    if as_json:
+        _json(report)
+    else:
+        print('\n'.join(doctor_.lines(report)))
+    return 0 if report['ok'] else 1
+
+
+def new(name, folder, plain, title, as_json=False):
+    files = start.create(name, folder, plain, title)
+    script = Path(folder) / name / 'board.py'
+    if as_json:
+        _json({'ok': True, 'script': str(script), 'files': files})
+        return 0
+    print('\n'.join(files))
+    print(f'\nIt builds as it is:   pcba build {script}\nThen change it part by part; `pcba guide` shows how.')
+    return 0
+
+
+def build(script, stages=None, engine=None, out=None, redraw=True, fab=None, as_json=False):
     """Exit code 0 when every stage passed its gate."""
+    if as_json:
+        with _quiet_stdout():
+            report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw, fab=fab)
+        _json(pipeline.digest(report))
+        return 0 if report['ok'] else 1
     report = pipeline.run(script, out=out, stages=stages, engine=engine, redraw=redraw, fab=fab)
     print(pipeline.summary(report))
     print(f"report: {Path(report['project']) / pipeline.SUMMARY}")
     return 0 if report['ok'] else 1
 
 
-def check(script, fab=None):
+def constraints(script, as_json=False):
+    """Write the constraints file of a board from its enclosure script."""
+    from . import scope
+    file = scope.write_constraints(pipeline.Board(script))
+    if as_json:
+        _json({'ok': True, 'file': str(file)})
+    else:
+        print(file)
+    return 0
+
+
+def check(script, fab=None, as_json=False):
     """Exit code 0 when nothing stands in the way of a build."""
     from . import scope
+    if as_json:
+        with _quiet_stdout():
+            report = scope.check(pipeline.Board(script, fab=fab), pipeline.STAGES)
+        _json(report)
+        return 0 if report['ok'] else 1
     report = scope.check(pipeline.Board(script, fab=fab), pipeline.STAGES)
     print(f"{Path(script).name}: " + ('ok' if report['ok'] else f"{len(report['problems'])} problems"))
-    for kind, items in (('', report['problems']), ('unproven: ', report['unproven']), ('note: ', report['notes'])):
+    for kind, items in (('', report['problems']), ('unproven: ', report['unproven']), ('note: ', report['notes']),
+                        ('left out of the checks: ', report['relaxed'])):
         for item in items:
             print(f'- {kind}{item}')
     return 0 if report['ok'] else 1
 
 
-def part(lib_id, footprint=None):
+def part(lib_id, footprint=None, as_json=False):
     from . import library
     try:
-        print('\n'.join(library.describe(lib_id, footprint)))
+        if as_json:
+            _json({'ok': True, **library.facts(lib_id, footprint)})
+        else:
+            print('\n'.join(library.describe(lib_id, footprint)))
     except (library.LibraryError, kicad.KiCadError) as error:
-        print(error)
+        if as_json:
+            _json({'ok': False, 'error': str(error)})
+        else:
+            print(error)
         return 1
     return 0
 
 
-def parts_table(spec):
+def find(text, limit=12, as_json=False):
+    from . import library
+    try:
+        found = library.find(text, limit)
+    except library.LibraryError as error:
+        found = {'symbols': [], 'footprints': [], 'error': str(error)}
+    any_ = bool(found['symbols'] or found['footprints'])
+    if as_json:
+        _json({'ok': any_, **found})
+        return 0 if any_ else 1
+    for kind in ('symbols', 'footprints'):
+        rows = found[kind]
+        if rows:
+            print(f"{kind} ({len(rows)} of {found[kind + '_found']}):")
+            print('\n'.join(f"  {r['id']:<58} {r['description'][:90]}" + (f"  [{r['footprint']}]" if r.get('footprint') else '') for r in rows))
+    if not any_:
+        print(found.get('error') or f"KiCad's libraries have nothing with all of these words: {text}. Use fewer or shorter ones.")
+    return 0 if any_ else 1
+
+
+def parts_table(spec, as_json=False):
     from . import library
     found = library.search(spec)
+    if as_json:
+        _json({'ok': bool(found), 'parts': found, 'table': "JLCPCB's, offline: Basic and some other parts"})
+        return 0 if found else 1
     if not found and library.is_number(spec):
         print(f'the bundled JLCPCB table has no part {spec.strip()} (offline; it holds Basic and some other parts)')
         return 1
@@ -88,6 +162,14 @@ def parts_table(spec):
     return 0
 
 
+def guide(topic='design'):
+    if not GUIDES[topic].is_file():
+        print(f'{topic}: not in this installation, see docs/ in the repository')
+        return 2
+    print(GUIDES[topic].read_text(encoding='utf-8'), end='')
+    return 0
+
+
 def bench(scripts, engines, out=None, reuse_layout=False):
     from . import bench as bench_
     report = bench_.run(scripts, engines, out, reuse_layout)
@@ -95,61 +177,78 @@ def bench(scripts, engines, out=None, reuse_layout=False):
     return 0 if all(b.get('rows') for b in report['boards']) else 1
 
 
-def check_drc(board, with_parity=True):
+def check_drc(board, with_parity=True, as_json=False):
     """Exit code 0 when KiCad's DRC finds no error, no open connection and no difference from the schematic."""
-    pcb = Path(board)
-    if not pcb.is_file():
-        print(f'{pcb} does not exist')
-        return 2
+    pcb = _there(board)
     report = kicad.drc_report(pcb, parity=with_parity)
     result = kicad.parse_drc(report)
+    lines, warnings = kicad.describe_drc(report), kicad.describe_warnings(report)
+    if as_json:
+        _json({**result, 'lines': lines, 'warning_lines': warnings})
+        return 0 if result['ok'] else 1
     print(f"{pcb.name}: {result['errors']} errors, {result['unrouted']} open connections, "
           + (f"{result['parity']} differences from the schematic, " if with_parity else '') + f"{result['warnings']} warnings")
-    for line in kicad.describe_drc(report) + [f'warning {w}' for w in kicad.describe_warnings(report)]:
+    for line in lines + [f'warning {w}' for w in warnings]:
         print('  ' + line)
     return 0 if result['ok'] else 1
 
 
-def render(board, out=None):
-    pcb = Path(board)
-    if not pcb.is_file():
-        print(f'{pcb} does not exist')
-        return 2
-    for file in kicad.render(pcb, out):
-        print(file)
+def render(board, out=None, as_json=False):
+    files = [str(f) for f in kicad.render(_there(board), out)]
+    if as_json:
+        _json({'ok': True, 'files': files})
+    else:
+        print('\n'.join(files))
     return 0
 
 
-def check_parity(schematic, expected=None, mutation=False):
+def check_parity(schematic, expected=None, mutation=False, as_json=False):
     """Exit code 0 when KiCad's netlist is the declared one (and, with `mutation`, a corrupted copy is caught)."""
-    sch = Path(schematic)
-    expected = Path(expected) if expected else sch.parent / 'expected_nets.json'
-    for needed in (sch, expected):
-        if not needed.is_file():
-            print(f'{needed} does not exist')
-            return 2
+    sch = _there(schematic)
+    expected = _there(Path(expected) if expected else sch.parent / 'expected_nets.json')
     result = parity.check(sch, expected)
-    print(f'{sch.name} against {expected.name}: ' + '\n'.join(parity.describe(result)))
+    say = (lambda *_: None) if as_json else print
+    say(f'{sch.name} against {expected.name}: ' + '\n'.join(parity.describe(result)))
     ok = result['differences'] == 0
     if mutation:
         try:
-            test = parity.mutation_test(sch, expected)
+            test = result['mutation'] = parity.mutation_test(sch, expected)
         except ValueError as error:
-            print(f'mutation test: {error}')
-            return 1
-        print(f"mutation test: label {test['label']} renamed in a copy of {test['file']}: "
-              + (f"caught, {test['differences']} nets differ" if test['caught'] else 'NOT caught, the check is vacuous here'))
+            test = result['mutation'] = {'caught': False, 'error': str(error)}
+            say(f'mutation test: {error}')
+        else:
+            say(f"mutation test: label {test['label']} renamed in a copy of {test['file']}: "
+                + (f"caught, {test['differences']} nets differ" if test['caught'] else 'NOT caught, the check is vacuous here'))
         ok = ok and test['caught']
+    if as_json:
+        _json({'ok': ok, **result})
     return 0 if ok else 1
 
 
-def main(argv=None):
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")      # a Windows console cannot show every character
-    parser = argparse.ArgumentParser(prog='pcba', description=__doc__)
-    commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('doctor', help='show the tools this machine has')
-    p = commands.add_parser('build', help='run a board script through the pipeline, stopping at the first failed gate')
+def _there(path):
+    if not Path(path).is_file():
+        raise FileNotFoundError(f'{path} does not exist')
+    return Path(path)
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog='pcba', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='version', version=f'pcb-automation {__version__}')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='command')
+
+    def command(name, about, answers=True):
+        p = commands.add_parser(name, help=about, description=about[0].upper() + about[1:] + '.')
+        if answers:
+            p.add_argument('--json', action='store_true', dest='as_json', help='answer with one JSON object on stdout')
+        return p
+
+    command('doctor', 'show what this machine has, what a build still needs, and how to get it')
+    p = command('new', 'start a board from a template that passes every gate')
+    p.add_argument('name', help='lower-case letters, digits and underscores: the folder and the KiCad project')
+    p.add_argument('--plain', action='store_true', help='a board without an enclosure (one file)')
+    p.add_argument('--title', help='what the board is, in a few words')
+    p.add_argument('--in', dest='folder', default='boards', help='the folder that gets it (default: boards)')
+    p = command('build', 'run a board script through the pipeline, stopping at the first failed gate')
     p.add_argument('script', help="the board's Python script (examples/usb_led/board.py)")
     p.add_argument('--stage', action='append', choices=pipeline.STAGES,
                    help='run only this stage (repeatable); it starts from what the earlier stages left')
@@ -157,52 +256,82 @@ def main(argv=None):
     p.add_argument('--out', help='parent folder of the project (default: the scratch folder)')
     p.add_argument('--no-redraw', action='store_true', help="skip Copper's schematic redraw")
     p.add_argument('--fab', help=f"the board house: {', '.join(fabs.names())} or a JSON file next to the script (default: the board's FAB)")
-    p = commands.add_parser('check', help='what the engine and the fab make of a board script, in seconds, without building it')
+    p = command('check', 'what the engine and the fab make of a board script, in seconds, without building it')
     p.add_argument('script', help="the board's Python script")
     p.add_argument('--fab', help="the board house (default: the board's FAB)")
-    p = commands.add_parser('part', help="a symbol's pin numbers and names from KiCad's library, against a footprint")
+    p = command('constraints', "write a board's constraints.json from its enclosure.py, after a number there changed")
+    p.add_argument('script', help="the board's Python script")
+    p = command('find', "search KiCad's own symbols and footprints by words")
+    p.add_argument('words', nargs='+', help='all of them have to match: usb_c receptacle 16p')
+    p.add_argument('--limit', type=int, default=12, help='how many of each kind to show (default: 12)')
+    p = command('part', "a symbol's pin numbers and names from KiCad's library, against a footprint")
     p.add_argument('lib_id', help='Library:Symbol, e.g. Regulator_Linear:AP2112K-3.3')
     p.add_argument('--footprint', help='Library:Footprint whose pads the pins must have')
-    p = commands.add_parser('parts', help="search the bundled JLCPCB table (offline) for a part")
+    p = command('parts', 'search the bundled JLCPCB table (offline) for a part')
     p.add_argument('spec', help='"10k 0603", "100nF 0603", "red LED 0603", an MPN, an LCSC number (C25804)')
-    p = commands.add_parser('bench', help='route the same boards with every engine and compare')
+    p = command('guide', 'print the guide: from a request to a finished board', answers=False)
+    p.add_argument('topic', nargs='?', default='design', choices=list(GUIDES), help='design (the default), reference (every call) or supported (what the engine can do)')
+    p = command('bench', 'route the same boards with every engine and compare', answers=False)
     p.add_argument('scripts', nargs='+', help='board scripts')
     p.add_argument('--engines', default='copper,freerouting,freerouting+copper', help='comma-separated')
     p.add_argument('--out', help='folder for the copies and bench.md (default: <scratch>/bench)')
     p.add_argument('--reuse-layout', action='store_true', help='take the unrouted board an earlier build left')
-    p = commands.add_parser('parity', help="compare KiCad's netlist of a schematic with the declared netlist")
+    p = command('parity', "compare KiCad's netlist of a schematic with the declared netlist")
     p.add_argument('schematic', help='the root .kicad_sch')
     p.add_argument('expected', nargs='?', help='expected_nets.json (default: next to the schematic)')
     p.add_argument('--mutation', action='store_true',
                    help='also rename one label in a copy and require the check to fail on it')
-    p = commands.add_parser('drc', help="KiCad's DRC on a board: errors, open connections, schematic parity")
+    p = command('drc', "KiCad's DRC on a board: errors, open connections, schematic parity")
     p.add_argument('board', help='the .kicad_pcb')
     p.add_argument('--no-parity', action='store_true', help='do not compare the board with its schematic')
-    p = commands.add_parser('render', help='pictures of a board from above and from below, with its parts')
+    p = command('render', 'pictures of a board from above and from below, with its parts')
     p.add_argument('board', help='the .kicad_pcb')
     p.add_argument('--out', help='folder for the two PNG files (default: next to the board)')
-    args = parser.parse_args(argv)
+    p = command('mcp', 'serve these commands to an agent over MCP (stdin and stdout)', answers=False)
+    p.add_argument('--boards', default='boards', help='the only folder it may write board scripts in (default: boards)')
+    return parser
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")      # a Windows console cannot show every character
+    a = _parser().parse_args(argv)
+    sys.dont_write_bytecode = True                        # board folders hold what the person put there, nothing else
+    as_json = getattr(a, 'as_json', False)
+    def at_hand(command, *args):
+        with kicad.stock_libraries(config.scratch_dir() / 'kicad-config'):
+            return command(*args)
+
+    run = {
+        'doctor': lambda: doctor(as_json),
+        'new': lambda: new(a.name, a.folder, a.plain, a.title, as_json),
+        'build': lambda: build(a.script, a.stage, a.engine, a.out, not a.no_redraw, a.fab, as_json),
+        'check': lambda: check(a.script, a.fab, as_json),
+        'constraints': lambda: constraints(a.script, as_json),
+        'find': lambda: find(' '.join(a.words), a.limit, as_json),
+        'part': lambda: part(a.lib_id, a.footprint, as_json),
+        'parts': lambda: parts_table(a.spec, as_json),
+        'guide': lambda: guide(a.topic),
+        'bench': lambda: bench(a.scripts, a.engines.split(','), a.out, a.reuse_layout),
+        'parity': lambda: at_hand(check_parity, a.schematic, a.expected, a.mutation, as_json),
+        'drc': lambda: at_hand(check_drc, a.board, not a.no_parity, as_json),
+        'render': lambda: render(a.board, a.out, as_json),
+        'mcp': lambda: _mcp(a.boards),
+    }[a.command]
     try:
-        if args.command == 'build':
-            return build(args.script, args.stage, args.engine, args.out, not args.no_redraw, args.fab)
-        if args.command == 'check':
-            return check(args.script, args.fab)
-        if args.command == 'part':
-            return part(args.lib_id, args.footprint)
-        if args.command == 'parts':
-            return parts_table(args.spec)
-        if args.command == 'bench':
-            return bench(args.scripts, args.engines.split(','), args.out, args.reuse_layout)
-        if args.command == 'parity':
-            return check_parity(args.schematic, args.expected, args.mutation)
-        if args.command == 'drc':
-            return check_drc(args.board, not args.no_parity)
-        if args.command == 'render':
-            return render(args.board, args.out)
-        return doctor()
-    except (config.ConfigError, kicad.KiCadError, pipeline.PipelineError, fabs.FabError) as error:
-        print(error)
+        return run()
+    except (config.ConfigError, copper.CopperError, kicad.KiCadError, pipeline.PipelineError, fabs.FabError, start.StartError,
+            FileNotFoundError) as error:
+        if as_json:
+            _json({'ok': False, 'error': str(error)})
+        else:
+            print(error)
         return 2
+
+
+def _mcp(boards):
+    from . import mcp
+    return mcp.serve(boards)
 
 
 if __name__ == '__main__':

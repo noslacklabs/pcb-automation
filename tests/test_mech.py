@@ -68,7 +68,7 @@ def test_the_file_round_trips_with_one_item_per_line(tmp_path):
     text = mech.dumps(GOOD)
     (tmp_path / 'constraints.json').write_text(text, encoding='utf-8')
     assert mech.load(tmp_path / 'constraints.json') == mech.validate(GOOD)
-    assert json.loads(text) == mech.validate(GOOD)
+    assert {'cutouts': [], **json.loads(text)} == mech.validate(GOOD)            # a file without cut-outs does not mention them
     assert sum(line.startswith('  {"ref"') for line in text.splitlines()) == 2      # one hole, one fixed part
     (tmp_path / 'bad.json').write_text('{"outline": [', encoding='utf-8')
     with pytest.raises(mech.MechError, match='not JSON'):

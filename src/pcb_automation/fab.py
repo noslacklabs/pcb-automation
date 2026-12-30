@@ -83,10 +83,12 @@ def _board_frame(pcb):
     edge = pcbnew.SHAPE_POLY_SET()
     b.GetBoardPolygonOutlines(edge, False)
     line = edge.Outline(0) if edge.OutlineCount() else None
-    corners = [line.CPoint(i) for i in range(line.PointCount())] if line else []
+    def points(chain):
+        return [[round(mm(p.x - aux.x), 4), round(-mm(p.y - aux.y), 4)] for p in (chain.CPoint(i) for i in range(chain.PointCount()))]
     return {'copper_layers': [str(b.GetStandardLayerName(layer)) for layer in stack],
             'layer_names': {str(b.GetStandardLayerName(layer)): str(b.GetLayerName(layer)) for layer in stack},
-            'corners': [[round(mm(p.x - aux.x), 4), round(-mm(p.y - aux.y), 4)] for p in corners],
+            'corners': points(line) if line else [],
+            'cutouts': [points(edge.Hole(0, i)) for i in range(edge.HoleCount(0))] if line else [],
             'outline_box': [round(v, 4) for v in (x0, y0, x1, y1)], 'drill_origin': [mm(aux.x), mm(aux.y)],
             'vias': [[d, h, n] for (d, h), n in sorted(vias.items())], 'parts': parts}
 
@@ -154,14 +156,19 @@ def _off_outline(points, outline):
     return [p for p in points if not any(geometry.seg_point_dist(*a, *b, *p) <= EDGE for a, b in edges)]
 
 
+def _same_line(a, b):
+    """True when two closed lines run along each other."""
+    return not _off_outline(a, b) and not _off_outline(b, a)
+
+
 def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, field='LCSC', label='LCSC number', unlisted=(),
-          corners=None, wanted=None):
+          corners=None, wanted=None, cutouts=None, wanted_cutouts=None):
     """The pack's gate, on plain data. Returns {'ok', 'problems', ...}. See the module's description.
 
     `bom` is None for a fab that makes bare boards. `field` is the part field the fab orders by, `label` its name in
     words; `unlisted` are the assembled parts the fab wants in the BOM only (through-hole parts).
     `box` is the outline's box as the board has it, `outline` the box the constraints give; `corners` and `wanted` are
-    the two outlines' corners.
+    the two outlines' corners, `cutouts` and `wanted_cutouts` those of every cut-out.
     """
     problems = []
     missing = [layer for layer in layers if not gerbers.get(layer)]
@@ -182,6 +189,11 @@ def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, fiel
     elif corners is not None and wanted and (off := _off_outline(corners, wanted) + _off_outline(wanted, corners)):
         problems.append('the board outline has another shape than the constraints give it, at '
                         + ', '.join(f'({x:g}, {y:g})' for x, y in off[:6]))
+    if cutouts is not None and wanted_cutouts is not None:
+        lost = [w for w in wanted_cutouts if not any(_same_line(w, c) for c in cutouts)]
+        extra = [c for c in cutouts if not any(_same_line(w, c) for w in wanted_cutouts)]
+        for what, where in (('the constraints ask for a cut-out that the board has not', lost), ('the board has a cut-out that the constraints do not ask for', extra)):
+            problems += [f'{what}, around ({(min(xs) + max(xs)) / 2:.2f}, {(min(ys) + max(ys)) / 2:.2f})' for xs, ys in (zip(*p) for p in where)]
     x0, y0, x1, y1 = outline or box
     outside = [r['ref'] for r in cpl if not (x0 - TOLERANCE <= r['x'] <= x1 + TOLERANCE
                                              and y0 - TOLERANCE <= r['y'] <= y1 + TOLERANCE)]
@@ -199,11 +211,11 @@ def check(layers, gerbers, bom, cpl, box, step, consigned=(), outline=None, fiel
             'part_label': label, 'outside_outline': outside}
 
 
-def export(pcb, out=None, consigned=(), step=True, outline=None, house=None, corners=None):
+def export(pcb, out=None, consigned=(), step=True, outline=None, house=None, corners=None, cutouts=None):
     """Write the fab pack and the board STEP of `pcb` into `out` (default: <project>/fab) and check them.
 
     `house`: the board house (fabs.load; default JLCPCB). `consigned`: references that may have no part number (parts
-    sent to the assembler). `outline`: the outline's box from the constraints (mech.outline_box), `corners` its corners (mech.outline_points); without them the pack
+    sent to the assembler). `outline`: the outline's box from the constraints (mech.outline_box), `corners` its corners (mech.outline_points), `cutouts` those of the cut-outs (mech.cutout_points); without them the pack
     is only checked against the board itself, which does not show a missing drill origin. The schematic is the
     .kicad_sch next to the board. Returns the report.
     """
@@ -284,6 +296,6 @@ def export(pcb, out=None, consigned=(), step=True, outline=None, house=None, cor
         report['files']['step'] = str(step_file) if step_file else None
         report['no_model'] = no_model(r.stdout + r.stderr)
     report.update(check(layers, written, bom, cpl, frame['outline_box'], step_file or not step, consigned, outline,
-                        formats['part_field'], formats['part_label'], unlisted, frame['corners'], corners))
+                        formats['part_field'], formats['part_label'], unlisted, frame['corners'], corners, frame['cutouts'], cutouts))
     report['seconds'] = round(time.time() - t0, 1)
     return report

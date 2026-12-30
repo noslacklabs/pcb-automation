@@ -34,14 +34,15 @@ name in lower case, called without arguments):
 Without MODEL the interference stage is reported as not checked, and the build does not fail on it.
 """
 
-import importlib.util
+import contextlib
 import json
+import re
 import sys
 import time
 import traceback
 from pathlib import Path
 
-from . import __version__, config, fabs
+from . import __version__, config, fabs, guard, worker
 
 STAGES = ('check', 'schematic', 'layout', 'route', 'fab', 'interference')
 REPORT, SUMMARY = 'pipeline.json', 'report.md'
@@ -59,17 +60,12 @@ def load(script):
     key = f'_pcba_board_{path.stem}_{abs(hash(str(path)))}'
     if key in sys.modules:
         return sys.modules[key]
-    spec = importlib.util.spec_from_file_location(key, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[key] = module
     try:
-        spec.loader.exec_module(module)
+        return worker.load_file(key, path)
     except Exception as error:
-        del sys.modules[key]
         lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == str(path)]
         line = getattr(error, 'lineno', None) or (lines[-1] if lines else None)
         raise PipelineError(f'{path.name} does not load: {type(error).__name__}: {error}' + (f' (line {line})' if line else '')) from error
-    return module
 
 
 def _get(module, name, default=None):
@@ -130,6 +126,21 @@ class Board:
             raise PipelineError(f'{self.script.name} defines no CONSTRAINTS (the layout stage needs them)')
         return c if isinstance(c, dict) else self.script.parent / c
 
+    def libraries(self):
+        """(symbol libraries, footprint libraries) the board can need: those of its parts, and every 'Library:Name' its files
+        write down (holes, parts the layout script adds)."""
+        try:
+            parts = list(self.design.parts.values())
+        except Exception:                   # the check stage says what is wrong
+            parts = []
+        symbols, footprints = {'power'}, set()
+        for p in parts:
+            symbols.add(p.lib_id.partition(':')[0])
+            footprints.add(p.footprint.partition(':')[0])
+        for file in [*self.script.parent.glob('*.py'), *self.script.parent.glob('*.json'), *([self.pcb] if parts and self.pcb.is_file() else [])]:
+            footprints |= set(re.findall(r'''["']([\w.+-]+):[\w.+-]''', file.read_text(encoding='utf-8', errors='replace')))
+        return symbols, footprints
+
     def outline_box(self):
         """Where the constraints put the board, for the fab and interference gates (mech.outline_box)."""
         from . import mech
@@ -141,6 +152,20 @@ class Board:
         from . import mech
         c = self.constraints()
         return mech.outline_points(c if isinstance(c, dict) else mech.load(c))
+
+    def grounds(self, ground):
+        """ROUTE's `ground` as a list, one entry for each ground net, each `area` from the drill origin with Y up."""
+        from . import mech, shapes
+        c = self.constraints()
+        c = mech.validate(c) if isinstance(c, dict) else mech.load(c)
+        return [{**g, 'area': mech.up(c, shapes.polygon(shapes.normal(g['area'])))} if g.get('area') else g
+                for g in ([ground] if isinstance(ground, dict) else ground or [])]
+
+    def cutouts(self):
+        """The points of every cut-out in the same frame (mech.cutout_points)."""
+        from . import mech
+        c = self.constraints()
+        return mech.cutout_points(c if isinstance(c, dict) else mech.load(c))
 
     def target(self, name):
         """'file.py:function' with the file relative to the script's folder, or a function of the script."""
@@ -165,6 +190,9 @@ def _schematic(b, done, redraw=True, **_):
     report = schematic.build(b.design, b.parent, redraw=redraw, files=[Path(f) for f in _get(b.m, 'files', [])],
                              part_field=formats['part_field'] if formats['assembles'] else None,
                              part_label=formats['part_label'])
+    weaker = guard.problems(b.sch.with_suffix('.kicad_pro'))
+    if weaker:
+        report['problems'], report['ok'] = weaker, False
     extra = getattr(b.m, 'check_schematic', None)
     if extra:
         report['extra'] = extra(b.design, report)
@@ -184,6 +212,7 @@ def _layout(b, done, **_):
 def _route(b, done, engine=None, **_):
     from . import route
     opts = dict(_get(b.m, 'route', {}) or {})
+    opts['ground'] = b.grounds(opts.get('ground'))
     attempts = max(1, int(opts.pop('attempts', 1)))
     if engine:
         opts['engine'] = engine.split('+') if isinstance(engine, str) else engine
@@ -198,18 +227,26 @@ def _route(b, done, engine=None, **_):
                 or not (report.get('locked_copper') or {}).get('survived', True):
             break
     report['attempts'] = tries
+    weaker = guard.problems(b.pcb.with_suffix('.kicad_pro'), fabs.setup(_get(b.m, 'setup'), b.fab)['rules'],
+                            fabs.custom_rules(b.fab, _get(b.m, 'dru')))       # the files may have been edited since the layout stage
+    if weaker:
+        report['problems'], report['ok'] = [*report.get('problems', []), *weaker], False
     currents = _get(b.m, 'currents')
     if currents and report['ok']:
-        from . import worker
         report['currents'] = worker.call('pcb_automation.ampacity:measure', pcb=str(b.pcb), currents=currents,
                                          log=report.get('log'), timeout=900)
         report['ok'] = report['currents']['ok']
+    report['board_sha256'] = guard.fingerprint(b.pcb)
     return report
 
 
 def _fab(b, done, **_):
     from . import fab
-    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), corners=b.corners(), house=b.fab)
+    judged = (done.get('route') or {}).get('board_sha256')
+    if judged and judged != guard.fingerprint(b.pcb):
+        raise PipelineError(f'{b.pcb.name} is not the board the route stage judged: it was changed afterwards. Put the change into '
+                            f'{b.script.name} and build from the layout stage')
+    return fab.export(b.pcb, consigned=b.design.consigned, outline=b.outline_box(), corners=b.corners(), cutouts=b.cutouts(), house=b.fab)
 
 
 def _interference(b, done, **_):
@@ -231,6 +268,16 @@ _RUN = {'check': _check, 'schematic': _schematic, 'layout': _layout, 'route': _r
 
 
 # ---------------------------------------------------------------------------------- the run
+def _libraries(b):
+    """KiCad with the board's libraries only (kicad.only_libraries); as it is where there is no KiCad: `check` still runs."""
+    from . import kicad
+    try:
+        config.kicad_share()
+        return kicad.only_libraries(*b.libraries(), folder=config.scratch_dir() / 'kicad-config')
+    except config.ConfigError:
+        return contextlib.nullcontext()
+
+
 def _versions():
     from . import copper, freerouting, kicad
     out = {'pcb-automation': __version__}
@@ -273,20 +320,21 @@ def run(script, out=None, stages=None, engine=None, redraw=True, write=True, fab
               'fab': b.fab['name'], 'fab_label': b.fab['label'], 'fab_checked': b.fab.get('checked'), 'started': time.strftime('%Y-%m-%d %H:%M'),
               'versions': _versions(), 'stages': dict(earlier), 'ran': [], 'stopped_at': None}
     t0 = time.time()
-    for stage in stages:
-        t1 = time.time()
-        try:
-            result = _RUN[stage](b, report['stages'], engine=engine, redraw=redraw, stages=stages)
-        except Exception as error:      # a stage that cannot run is a failed gate, with the reason
-            result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
-        result['stage_seconds'] = round(time.time() - t1, 1)
-        report['stages'][stage] = result
-        report['ran'].append(stage)
-        if write and b.project.is_dir():
-            _write(b, report)
-        if not result['ok']:
-            report['stopped_at'] = stage
-            break
+    with _libraries(b):
+        for stage in stages:
+            t1 = time.time()
+            try:
+                result = _RUN[stage](b, report['stages'], engine=engine, redraw=redraw, stages=stages)
+            except Exception as error:      # a stage that cannot run is a failed gate, with the reason
+                result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
+            result['stage_seconds'] = round(time.time() - t1, 1)
+            report['stages'][stage] = result
+            report['ran'].append(stage)
+            if write and b.project.is_dir():
+                _write(b, report)
+            if not result['ok']:
+                report['stopped_at'] = stage
+                break
     report['seconds'] = round(time.time() - t0, 1)
     report['ok'] = report['stopped_at'] is None and all(report['stages'][s]['ok'] for s in STAGES if s in report['stages'])
     if write and b.project.is_dir():
@@ -421,6 +469,15 @@ def _before_ordering(f):
     return lines + list(f.get('notes', []))
 
 
+def relaxed(stages):
+    """What the board's script left out of the checks or vouched for itself, one line each: allowed, and not to be missed."""
+    lines = list((stages.get('check') or {}).get('relaxed', []))
+    pairs = (stages.get('interference') or {}).get('allowed')
+    if pairs:
+        lines.append('Overlaps the enclosure model allows: ' + '; '.join(f'{a} with {b}' for a, b in pairs) + '.')
+    return lines
+
+
 def verdict(report):
     """The report's heading. PASS is for a board that went through every stage; a run that has not ended says so."""
     if 'ok' not in report:
@@ -429,6 +486,23 @@ def verdict(report):
         return 'FAIL'
     missing = [s for s in STAGES if s not in report['stages']]
     return f"PASS so far, not finished ({', '.join(missing)} not run)" if missing else 'PASS'
+
+
+def digest(report):
+    """The report as data an agent can act on: report.md's content, without the raw numbers of pipeline.json."""
+    stages, f = report['stages'], report['stages'].get('fab') or {}
+    out = {'board': report['board'], 'ok': bool(report.get('ok')), 'verdict': verdict(report), 'stopped_at': report.get('stopped_at'),
+           'project': report['project'], 'report': str(Path(report['project']) / SUMMARY), 'fab': report.get('fab'),
+           'minutes': round(report.get('seconds', 0) / 60, 1), 'versions': report['versions'], 'stages': []}
+    for stage in STAGES:
+        r = stages.get(stage)
+        gate = 'not run' if r is None else 'fail' if not r['ok'] else 'not checked' if not r.get('checked', True) else 'pass'
+        out['stages'].append({'stage': stage, 'gate': gate, 'result': _line(stage, r) if r else '',
+                              'problems': _problems(stage, r) if r and not r['ok'] else []})
+    check = stages.get('check') or {}
+    return {**out, 'unproven': check.get('unproven', []), 'notes': check.get('notes', []), 'left_out_of_the_checks': relaxed(stages),
+            'to_verify_by_a_person': [line.removeprefix('- ') for line in _to_verify(stages) if line], 'before_ordering': _before_ordering(f) if f.get('files') else [],
+            'files': {k: v for k, v in f.get('files', {}).items() if v}}
 
 
 def summary(report):
@@ -458,6 +532,9 @@ def summary(report):
         lines += ['', *[f'- Unproven: {u} (docs/supported-boards.md).' for u in c.get('unproven', [])],
                   *[f'- Note: {n}.' for n in c.get('notes', [])]]
     lines += _to_verify(report['stages'])
+    left_out = relaxed(report['stages'])
+    if left_out:
+        lines += ['', "Left out of the checks by the board's script, or on its word alone:", '', *[f'- {line}' for line in left_out]]
     f = report['stages'].get('fab')
     if f and f.get('files'):
         root = Path(report['project'])

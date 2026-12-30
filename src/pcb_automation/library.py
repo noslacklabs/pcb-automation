@@ -3,12 +3,15 @@
     pcba part Regulator_Linear:AP2112K-3.3 --footprint Package_TO_SOT_SMD:SOT-23-5
     pcba parts "10k 0603"
     pcba parts C25804
+    pcba find "ldo 3.3 sot-23-5"
 
 A design names every pin by its number, so the numbers have to come from the symbol KiCad will
 place, not from a datasheet's pin-out (KiCad's symbol for a part can number its pins differently).
 `symbol_pins` reads them from KiCad's stock symbol library, following `extends` to the parent
 symbol. `compare` puts them next to a footprint's pads: a pin without a pad cannot connect. `geometry` gives the
 pads' places and the courtyard, for copper laid by hand.
+
+`find` looks for symbols and footprints in KiCad's stock libraries by words.
 
 `search` asks Copper's bundled JLCPCB table (offline; Basic parts first), by number or by words. A part it does
 not hold may still exist: look it up at the fab, and say so in the design.
@@ -32,7 +35,7 @@ class LibraryError(LookupError):
 def symbol_dir():
     if os.environ.get('KICAD10_SYMBOL_DIR'):
         return Path(os.environ['KICAD10_SYMBOL_DIR'])
-    return config.kicad_cli().parent.parent / 'share' / 'kicad' / 'symbols'
+    return config.kicad_share() / 'symbols'
 
 
 def _block(text, start):
@@ -134,27 +137,78 @@ def _place(pads):
             + (f' and {len(pads) - 1} more' if len(pads) > 1 else ''))
 
 
+def facts(lib_id, footprint=None):
+    """What `pcba part` tells, as data: the symbol's pins, and with a footprint its pads, courtyard and 3D model."""
+    pins = symbol_pins(lib_id)
+    out = {'symbol': lib_id, 'pins': pins}
+    if footprint:
+        out.update(footprint=footprint, **geometry(kicad.footprint_text(footprint)), **compare(pins, kicad.footprint_pads(footprint)),
+                   has_3d_model=kicad.footprint_model(footprint) is not None)
+        out['every_pin_has_a_pad'] = not out['pins_without_pad']
+    return out
+
+
 def describe(lib_id, footprint=None):
     """Text lines for `pcba part`."""
-    pins = symbol_pins(lib_id)
-    place = geometry(kicad.footprint_text(footprint)) if footprint else {'pads': {}}
+    f = facts(lib_id, footprint)
+    pins, pads = f['pins'], f.get('pads', {})
     lines = [f'{lib_id}: {len(pins)} pins']
     lines += [f"  {p['number']:>4}  {p['name']:<16} {p['type']:<14} "
-              + (_place(place['pads'][p['number']]) if p['number'] in place['pads'] else '') for p in pins]
+              + (_place(pads[p['number']]) if p['number'] in pads else '') for p in pins]
     lines = [line.rstrip() for line in lines]
     if footprint:
-        if place['courtyard']:
-            x0, y0, x1, y1 = place['courtyard']
+        if f['courtyard']:
+            x0, y0, x1, y1 = f['courtyard']
             lines.append(f'  courtyard ({x0:.2f}, {y0:.2f}) to ({x1:.2f}, {y1:.2f}); all from the origin at rotation 0, Y up; '
                          'turned by 90, (x, y) is at (-y, x)')
-        diff = compare(pins, kicad.footprint_pads(footprint))
-        lines.append(f'{footprint}: ' + ('every pin has a pad' if not diff['pins_without_pad'] else
-                                         'pins without a pad: ' + ', '.join(diff['pins_without_pad'])))
-        if diff['pads_without_pin']:
-            lines.append('  pads without a pin: ' + ', '.join(diff['pads_without_pin']))
-        if kicad.footprint_model(footprint) is None:
+        lines.append(f'{footprint}: ' + ('every pin has a pad' if f['every_pin_has_a_pad'] else
+                                         'pins without a pad: ' + ', '.join(f['pins_without_pad'])))
+        if f['pads_without_pin']:
+            lines.append('  pads without a pin: ' + ', '.join(f['pads_without_pin']))
+        if not f['has_3d_model']:
             lines.append('  no 3D model in KiCad: the enclosure model needs a stand-in body for this part')
     return lines
+
+
+_NAME = re.compile(r'^\t\(symbol\s+"((?:[^"\\]|\\.)*)"', re.M)
+_PROP = r'^\t\t\(property\s+"%s"\s+"((?:[^"\\]|\\.)*)"'
+_ABOUT, _KEYS, _FOOTPRINT = (re.compile(_PROP % name, re.M) for name in ('Description', 'ki_keywords', 'Footprint'))
+_DESCR = re.compile(r'\((?:descr|tags)\s+"((?:[^"\\]|\\.)*)"')
+
+
+def _score(words, name, about):
+    """How well a library entry answers the words: every word has to be in it; the name counts most, a short one more. None: not at all."""
+    name, about = name.lower(), about.lower()
+    if not all(w in name or w in about for w in words):
+        return None
+    return sum(w in name for w in words) * 10 - len(name) / 100
+
+
+def find(text, limit=12, symbols=None, footprints=None):
+    """KiCad's stock symbols and footprints that hold every word of `text`, best first:
+    {'symbols': [{'id', 'description', 'footprint'}], 'footprints': [{'id', 'description'}]}."""
+    words = text.lower().split()
+    if not words:
+        raise LibraryError('give one or more words to look for')
+    found = []
+    for path in sorted(Path(symbols or symbol_dir()).glob('*.kicad_sym')):
+        source = path.read_text(encoding='utf-8')
+        starts = list(_NAME.finditer(source))
+        for m, end in zip(starts, [n.start() for n in starts[1:]] + [len(source)]):
+            block = source[m.end():min(end, m.end() + 6000)]          # the properties stand before the drawing
+            about, keys, land = (r.group(1) if (r := p.search(block)) else '' for p in (_ABOUT, _KEYS, _FOOTPRINT))
+            score = _score(words, f'{path.stem}:{m.group(1)}', f'{about} {keys}')
+            if score is not None:
+                found.append((-score, {'id': f'{path.stem}:{m.group(1)}', 'description': about, 'footprint': land}))
+    lands = []
+    for path in sorted(Path(footprints or kicad.footprint_dir()).glob('*.pretty/*.kicad_mod')):
+        with path.open(encoding='utf-8') as f:
+            about = ' '.join(_DESCR.findall(f.read(1200)))
+        score = _score(words, f'{path.parent.stem}:{path.stem}', about)
+        if score is not None:
+            lands.append((-score, {'id': f'{path.parent.stem}:{path.stem}', 'description': about}))
+    first = lambda rows: [r for _, r in sorted(rows, key=lambda row: (row[0], row[1]['id']))[:limit]]  # noqa: E731
+    return {'symbols': first(found), 'footprints': first(lands), 'symbols_found': len(found), 'footprints_found': len(lands)}
 
 
 def _words(record):
