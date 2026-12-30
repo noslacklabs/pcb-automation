@@ -1,6 +1,6 @@
 # Phase 6 status: easy for anyone to use
 
-2026-12-30, version 0.6.0.dev0: on the branch, not released. The aim: a new user, with any AI agent or none, goes from nothing to a
+2026-12-30, version 0.6.0.dev0, not released yet. The aim: a new user, with any AI agent or none, goes from nothing to a
 passing board by following the one page of the [README](../README.md).
 
 ## What a new user can do now
