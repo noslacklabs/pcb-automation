@@ -111,8 +111,8 @@ heat, and whether the circuit is the right one. JLCPCB is the default board hous
 ## Status
 
 Version 0.6.0.dev0. Three boards of different kinds, designed by fresh agents from a short request, pass every gate
-([docs/acceptance.md](docs/acceptance.md)); their circuits have been compared with the datasheets, which found two wrong parts, both
-corrected ([docs/datasheets.md](docs/datasheets.md)). A 436-part board passes too. **None of them has been manufactured.**
+([docs/acceptance.md](docs/acceptance.md)); their circuits have been compared with the datasheets, which found five mistakes, all
+corrected ([docs/datasheets.md](docs/datasheets.md)); [docs/first-power.md](docs/first-power.md) says how to try the first one. A 436-part board passes too. **None of them has been manufactured.**
 
 Tested with KiCad 10.0.4: in the Docker image on Linux, and with `./pcba setup` on Linux, Windows and macOS, by building boards on every
 push ([boards.yml](.github/workflows/boards.yml)). The image is for x86-64, so Docker on an ARM machine emulates it, which is slower: use

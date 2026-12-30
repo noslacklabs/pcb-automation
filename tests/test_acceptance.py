@@ -29,9 +29,19 @@ def test_the_committed_constraints_are_the_enclosures(name):
     assert json.loads((BOARDS / name / 'constraints.json').read_text(encoding='utf-8')) == json.loads(mech.dumps(constraints))
 
 
+def test_the_motor_drivers_circuit_keeps_what_the_drawings_showed():
+    """The bridge's datasheet forbids an open CS pin (table 1). Q1 and Q2 stand source to source with a capacitor from source
+    to gate: turned the other way, or without it, plugging in a stiff 12 V supply charges C1 and C2 at once (docs/datasheets.md)."""
+    parts = pipeline.Board(BOARDS / 'motor_driver' / 'board.py').m.design().parts
+    pins = {ref: {str(n): net for n, net in parts[ref].pins.items()} for ref in ('U1', 'R16', 'Q1', 'Q2', 'C9')}
+    assert pins['U1']['8'] is not None and set(pins['R16'].values()) == {pins['U1']['8'], 'GND'}
+    assert (pins['Q1']['5'], pins['Q1']['1'], pins['Q2']['1'], pins['Q2']['5']) == ('VIN_F', 'VPROT', 'VPROT', '+12V')
+    assert pins['Q1']['4'] == pins['Q2']['4'] and set(pins['C9'].values()) == {'VPROT', pins['Q1']['4']}
+
+
 # ---------------------------------------------------------------------- every stage
 EXPECTED = {        # parts placed by the fab, without its number, stand-in bodies
-    'motor_driver': (31, [], ['F1', 'J1', 'J2', 'R1']),
+    'motor_driver': (34, [], ['F1', 'J1', 'J2', 'R1']),
     'sensor_node': (14, [], ['U2']),
     'rp2040_board': (34, [], ['J1', 'SW1', 'SW2']),
 }

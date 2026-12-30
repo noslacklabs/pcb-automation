@@ -38,16 +38,18 @@ the schematic, 0 DRC errors, 0 open connections, hand-laid copper unchanged, no 
 | | motor_driver | sensor_node | rp2040_board |
 |---|---|---|---|
 | Fab, layers | JLCPCB, 2 | PCBWay, 2 | JLCPCB, 4 (ground and 3.3 V planes) |
-| Parts, nets | 31, 24 | 15, 11 | 37, 54 |
-| Track, vias | 442 mm, 97 | 216 mm, 36 | 971 mm, 121 |
-| Hand-laid tracks and vias, locked | 100 | 5 | 252 |
+| Parts, nets | 34, 26 | 15, 11 | 37, 54 |
+| Track, vias | 473 mm, 100 | 216 mm, 36 | 971 mm, 121 |
+| Hand-laid tracks and vias, locked | 126 | 5 | 252 |
 | DRC warnings (silkscreen at a connector on the edge) | 2 | 0 | 2 |
-| Placed by the fab | 31 | 14 (the header is only in the BOM, as PCBWay asks) | 34 |
-| Solids in the enclosure check | 43 | 20 | 41 |
+| Placed by the fab | 34 | 14 (the header is only in the BOM, as PCBWay asks) | 34 |
+| Solids in the enclosure check | 46 | 20 | 41 |
 | Minutes, five boards building at once | 2.0 | 1.8 | 2.5 |
 
-The numbers are the same as on the frozen engine: the routes did not change. They did not change on 2026-12-28 either, with the
-parts replaced and on KiCad 10.0.4 under Linux: the new parts have the old footprints and places.
+The numbers of sensor_node and rp2040_board are the same as on the frozen engine: the routes did not change. They did not change on
+2026-12-28 either, with the parts replaced and on KiCad 10.0.4 under Linux: the new parts have the old footprints and places.
+motor_driver's are of 2026-12-29, on KiCad 10.0.4: it got a soft start and a resistor ([datasheets.md](datasheets.md)), and its
+input side was laid again. Before: 31 parts, 24 nets, 442 mm and 97 vias.
 
 ## How the agents got there
 
@@ -112,13 +114,13 @@ close several gaps in one round. The ic-tester board did, and a small test board
 
 No board has been ordered, assembled or powered.
 
-- **The circuits were read, not measured.** They agree with the datasheets now ([datasheets.md](datasheets.md), which also lists
-  what only the makers' drawings show). Whether the boards work is still open.
+- **The circuits were read, not measured.** They agree with the datasheets and their drawings now
+  ([datasheets.md](datasheets.md)). Whether the boards work is still open.
 - **Part numbers.** The offline table does not have motor_driver's C1, C2, F1, R1, U1 and U2, sensor_node's BT1, U1, U2 and J1,
   and rp2040_board's U3 and Y1. Their numbers come from LCSC's pages, those of sensor_node from the makers. Stock and price were
   not looked up for any part.
 - **Heat** on motor_driver. The copper is wide enough for 3 A and 10 degrees more, which the route stage now measures; how warm
-  the bridge and Q1 get is not known.
+  the bridge, Q1 and Q2 get is not known.
 - **The crystal circuit** of rp2040_board is Raspberry Pi's own now, and has not been tried on this layout.
 - **The 5V pin of rp2040_board** is the USB supply itself. Feeding it while USB is plugged in puts the two supplies against
   each other.
